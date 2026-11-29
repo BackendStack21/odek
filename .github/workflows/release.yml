@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # Minimum supported build toolchain is Go 1.25.12 (go.mod floor);
           # "1.25" resolves to the latest 1.25.x patch release.
@@ -61,14 +61,14 @@ jobs:
       # handled by the release step so the SBOM ships signed like every other
       # asset.
       - name: SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           format: spdx-json
           output-file: odek-${{ github.ref_name }}-sbom.spdx.json
           upload-artifact: false
           upload-release-assets: false
 
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.3 # pinned: a future cosign major must not break a tagged release mid-flight
           # `odek upgrade` (cmd/odek/upgrade_sigstore.go) verifies Rekor v1
