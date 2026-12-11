@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // tickRewrite stands in for a coarse file clock: after a rewrite by another
@@ -117,5 +119,120 @@ func TestRED_EpisodeSearch_SiblingPromoteDropsQueryCache(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Fatalf("Search after a sibling promote = %d results (rank calls %d), want 2: the cached ranking outlived the change", len(got), rankCalls)
+	}
+}
+
+// The settle rule must not turn the cache off: an index whose mtime is
+// already settled is served from memory until the file changes.
+func TestEpisodeIndex_SettledCacheIsServedUntilTheFileChanges(t *testing.T) {
+	dir := t.TempDir()
+	s := NewEpisodeStore(dir, nil)
+	if err := s.Write("sess-settled", "a trusted episode", 5); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, episodeIndexFile)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadIndex(); err != nil {
+		t.Fatal(err)
+	}
+	s.muCache.Lock()
+	if !s.idxSettled || len(s.idxCache) != 1 {
+		s.muCache.Unlock()
+		t.Fatalf("an hour-old index was not cached as settled (settled=%v, %d entries)", s.idxSettled, len(s.idxCache))
+	}
+	s.idxCache[0].Summary = "CACHED"
+	s.muCache.Unlock()
+
+	idx, err := s.ReadIndex()
+	if err != nil || len(idx) != 1 || idx[0].Summary != "CACHED" {
+		t.Fatalf("ReadIndex = %+v, %v; want the settled cache to be served", idx, err)
+	}
+
+	// A rewrite now gets a fresh mtime, which can never equal the settled one.
+	if err := NewEpisodeStore(dir, nil).Write("sess-other", "another trusted episode", 5); err != nil {
+		t.Fatal(err)
+	}
+	idx, err = s.ReadIndex()
+	if err != nil || len(idx) != 2 {
+		t.Fatalf("ReadIndex after a rewrite = %d entries, %v; want 2", len(idx), err)
+	}
+}
+
+// A repeated query over unchanged candidates reuses the cached ranking.
+func TestEpisodeSearch_SameCandidatesReuseRanking(t *testing.T) {
+	dir := t.TempDir()
+	rankCalls := 0
+	s := NewEpisodeStore(dir, func(_ string, eps []EpisodeMeta) ([]EpisodeMeta, error) {
+		rankCalls++
+		return append([]EpisodeMeta(nil), eps...), nil
+	})
+	if err := s.Write("sess-one", "a trusted episode", 5); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if got, err := s.Search("q", 5); err != nil || len(got) != 1 {
+			t.Fatalf("Search = %d, %v", len(got), err)
+		}
+	}
+	if rankCalls != 1 {
+		t.Fatalf("rankFn called %d times for one query over unchanged candidates, want 1", rankCalls)
+	}
+}
+
+// Candidate lists match only entry for entry in every field; the same instant
+// in another location still matches.
+func TestSameEpisodeCandidates(t *testing.T) {
+	at := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	base := []EpisodeMeta{{SessionID: "s1", Turns: 5, CreatedAt: at, Summary: "x", Provenance: EpisodeProvenance{Untrusted: true, UserApproved: true}}}
+	same := []EpisodeMeta{base[0]}
+	same[0].CreatedAt = at.In(time.FixedZone("UTC+2", 2*3600))
+	if !sameEpisodeCandidates(base, same) {
+		t.Fatal("the same entries in another time zone must match")
+	}
+	changed := []EpisodeMeta{base[0]}
+	changed[0].Provenance = EpisodeProvenance{Untrusted: true, AutoApproved: true}
+	if sameEpisodeCandidates(base, changed) {
+		t.Fatal("a changed provenance must not match")
+	}
+	if sameEpisodeCandidates(base, append(same, same...)) {
+		t.Fatal("lists of different length must not match")
+	}
+}
+
+// An index whose stat failed is cached unsettled, so it is never served.
+func TestSetIndexCache_StatErrorIsNeverSettled(t *testing.T) {
+	s := NewEpisodeStore(t.TempDir(), nil)
+	s.muCache.Lock()
+	s.setIndexCacheLocked([]EpisodeMeta{{SessionID: "s1"}}, nil, true, os.ErrNotExist)
+	settled, mtime, size := s.idxSettled, s.idxMtime, s.idxSize
+	s.muCache.Unlock()
+	if settled || !mtime.IsZero() || size != 0 {
+		t.Fatalf("after a stat error: settled=%v mtime=%v size=%d; want an unsettled, empty stamp", settled, mtime, size)
+	}
+}
+
+// A corrupt or unreadable index is an error, never an empty index served
+// from (or into) the cache.
+func TestReadIndex_CorruptOrUnreadableIndexIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, episodeIndexFile)
+	if err := os.WriteFile(path, []byte("{not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewEpisodeStore(dir, nil)
+	if _, err := s.ReadIndex(); err == nil || !strings.Contains(err.Error(), "parse episode index") {
+		t.Fatalf("ReadIndex on a corrupt index = %v, want a parse error", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadIndex(); err == nil || !strings.Contains(err.Error(), "read episode index") {
+		t.Fatalf("ReadIndex on an unreadable index = %v, want a read error", err)
 	}
 }
