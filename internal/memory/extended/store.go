@@ -440,6 +440,9 @@ func (s *AtomStore) loadAtomsCachedLocked() ([]atomMeta, error) {
 	s.metaCacheMu.Lock()
 	c := s.metaCache
 	s.metaCacheMu.Unlock()
+	// The settle rule alone already makes a whole-second mtime safe; the
+	// Nanosecond guard is the older, stricter rule and is kept so such
+	// filesystems keep re-reading as before.
 	if c != nil && c.settled && c.size == info.Size() && c.mod.Equal(info.ModTime()) && c.mod.Nanosecond() != 0 {
 		return c.metas, nil
 	}
