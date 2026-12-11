@@ -63,8 +63,7 @@ func TestRED_AtomChunkCache_SameTickRewriteIsSeen(t *testing.T) {
 // atoms.json carries each atom's source class, which decides its trust. A
 // same-length rewrite inside one tick (user_said and file_read are both nine
 // bytes) keeps size and mtime; a metadata cache filled by reading another
-// writer's file must not keep serving the old class. (A store's own write is
-// trusted on file identity alone; see metaCacheEntry.own.)
+// writer's file must not keep serving the old class.
 func TestRED_AtomMetaCache_SameTickSameSizeRewriteIsSeen(t *testing.T) {
 	// The forced-equal mtime must stay unsettled however slow the runner is.
 	pinFileSettle(t, time.Hour)
@@ -287,5 +286,39 @@ func TestAtomMetaCache_OwnWriteYieldsToARenamedInFile(t *testing.T) {
 	}
 	if got.SourceClass != SourceFileRead {
 		t.Fatalf("Get served source class %q after a renamed-in atoms.json, want %q", got.SourceClass, SourceFileRead)
+	}
+}
+
+// A store's own write is no exemption either: a same-length change that
+// keeps the file's identity, size and mtime (an in-place edit, or a second
+// rename in the same tick that recycles the freed inode) must be seen.
+func TestRED_AtomMetaCache_OwnWriteThenSameStampChangeIsSeen(t *testing.T) {
+	pinFileSettle(t, time.Hour)
+	a := NewAtomStore(t.TempDir())
+	const id = "20260101-ownstampmmmmmmm"
+	atom := testAtom(id, "the user likes tabs")
+	atom.SourceClass = SourceUserSaid
+	if err := a.Add(atom, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.Get(id); err != nil || got.SourceClass != SourceUserSaid {
+		t.Fatalf("setup: Get = %+v, %v", got, err)
+	}
+	tickRewrite(t, a.atomsFile, func() {
+		data, err := os.ReadFile(a.atomsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		swapped := bytes.Replace(data, []byte(`"`+SourceUserSaid+`"`), []byte(`"`+SourceFileRead+`"`), 1)
+		if err := os.WriteFile(a.atomsFile, swapped, 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	got, err := a.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SourceClass != SourceFileRead {
+		t.Fatalf("Get served source class %q after a same-stamp change following the store's own write, want %q", got.SourceClass, SourceFileRead)
 	}
 }

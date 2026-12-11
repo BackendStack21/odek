@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/BackendStack21/odek/internal/flock"
+	"hash/maphash"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,10 +46,12 @@ type AtomStore struct {
 	chunkCache   map[string]chunkCacheEntry
 	chunkCacheMu sync.Mutex
 
-	// metaCache holds the parsed atoms.json used by List, keyed by the file's
-	// stamp (size, settled nanosecond mtime, see observeFile): a rewrite
-	// cannot keep a settled stamp, and saveAtomsLocked drops the cache
-	// explicitly. atomsParses counts parses (tests).
+	// metaCache holds the parsed atoms.json used by List and Get. It is
+	// served on the file's stamp (identity, size, settled nanosecond mtime,
+	// see observeFile), which a rewrite cannot keep; inside the settle window
+	// the file is re-read and the parse reused only for the same bytes.
+	// saveAtomsLocked replaces it with what it wrote. atomsParses counts
+	// parses (tests).
 	metaCache   *metaCacheEntry
 	metaCacheMu sync.Mutex
 	atomsParses atomic.Int64
@@ -59,15 +62,17 @@ type metaCacheEntry struct {
 	size    int64
 	mod     time.Time
 	settled bool // mod was settled when observed (see observeFile)
-	// own marks metas this store wrote itself under the store lock: they are
-	// what the file held when stamped, so the stamp is trusted unsettled.
-	// Another odek writer renames a new file in, which sameFileStamp sees.
-	// What it cannot see is an in-place, same-length edit by some other tool
-	// inside the same clock tick as the write; that is the price of not
-	// re-parsing atoms.json on every read that follows a burst of writes.
-	own   bool
+	// sum and n identify the bytes metas was parsed from (or written as).
+	// While the stamp is not settled, a read re-reads atoms.json and reuses
+	// metas only when the bytes are the same, so the reads that follow a
+	// burst of writes skip the parse without trusting any stamp.
+	sum   uint64
+	n     int
 	metas []atomMeta
 }
+
+// atomsSumSeed keys the content sums of atoms.json for this process.
+var atomsSumSeed = maphash.MakeSeed()
 
 type chunkCacheEntry struct {
 	info    os.FileInfo // stat of the chunk when loaded (file identity)
@@ -464,29 +469,51 @@ func (s *AtomStore) loadAtomsCachedLocked() ([]atomMeta, error) {
 	// The settle rule alone already makes a whole-second mtime safe; the
 	// Nanosecond guard is the older, stricter rule and is kept so such
 	// filesystems keep re-reading as before.
-	if c != nil && (c.settled || c.own) && sameFileStamp(c.info, info) && c.mod.Nanosecond() != 0 {
+	if c != nil && c.settled && sameFileStamp(c.info, info) && c.mod.Nanosecond() != 0 {
 		return c.metas, nil
 	}
-	metas, err := s.loadAtomsLocked()
+	data, err := readAtomsFile(s.atomsFile)
 	if err != nil {
 		return nil, err
 	}
+	sum := maphash.Bytes(atomsSumSeed, data)
+	var metas []atomMeta
+	if c != nil && c.n == len(data) && c.sum == sum {
+		metas = c.metas // the same bytes: no parse
+	} else if metas, err = s.parseAtoms(data); err != nil {
+		return nil, err
+	}
 	s.metaCacheMu.Lock()
-	s.metaCache = &metaCacheEntry{info: info, size: info.Size(), mod: info.ModTime(), settled: settled, metas: metas}
+	s.metaCache = &metaCacheEntry{info: info, size: info.Size(), mod: info.ModTime(), settled: settled, sum: sum, n: len(data), metas: metas}
 	s.metaCacheMu.Unlock()
 	return metas, nil
 }
 
 // loadAtomsLocked reads atoms.json. Caller must hold s.mu (read or write).
 func (s *AtomStore) loadAtomsLocked() ([]atomMeta, error) {
-	s.atomsParses.Add(1)
-	data, err := os.ReadFile(s.atomsFile)
+	data, err := readAtomsFile(s.atomsFile)
+	if err != nil {
+		s.atomsParses.Add(1)
+		return nil, err
+	}
+	return s.parseAtoms(data)
+}
+
+// readAtomsFile reads atoms.json; a missing file reads as empty.
+func readAtomsFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("extended store: read atoms.json: %w", err)
 	}
+	return data, nil
+}
+
+// parseAtoms parses the bytes of atoms.json; empty bytes hold no atoms.
+func (s *AtomStore) parseAtoms(data []byte) ([]atomMeta, error) {
+	s.atomsParses.Add(1)
 	if len(data) == 0 {
 		return nil, nil
 	}
@@ -513,13 +540,14 @@ func (s *AtomStore) saveAtomsLocked(metas []atomMeta) error {
 	if err := fsatomic.WriteFile(s.atomsFile, data, 0600); err != nil {
 		return fmt.Errorf("extended store: write atoms.json: %w", err)
 	}
-	// Keep what was just written as the cache, so the reads that follow a
-	// burst of writes (dedup and association checks during extraction) do not
-	// re-parse the file inside the settle window. The caller holds the store
-	// lock, so nothing else wrote between the write and this stat.
+	// Keep what was just written, with its content sum, so the reads that
+	// follow a burst of writes (dedup and association checks during
+	// extraction) find the same bytes and skip the parse. The stamp is fresh,
+	// so it is never trusted by itself (settled is false).
 	if info, err := os.Stat(s.atomsFile); err == nil {
 		s.metaCacheMu.Lock()
-		s.metaCache = &metaCacheEntry{info: info, size: info.Size(), mod: info.ModTime(), own: true, metas: append([]atomMeta(nil), metas...)}
+		s.metaCache = &metaCacheEntry{info: info, size: info.Size(), mod: info.ModTime(),
+			sum: maphash.Bytes(atomsSumSeed, data), n: len(data), metas: append([]atomMeta(nil), metas...)}
 		s.metaCacheMu.Unlock()
 	}
 	return nil
