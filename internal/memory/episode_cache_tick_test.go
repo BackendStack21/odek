@@ -84,3 +84,38 @@ func TestRED_EpisodeIndex_SameTickSameSizeRewriteIsSeen(t *testing.T) {
 		t.Fatalf("ReadIndex served the cached provenance %+v after a same-size same-tick rewrite", p)
 	}
 }
+
+// Search caches its ranked result per query. A promote or discard made by
+// another store changes the candidate set without passing through this
+// store's writeIndex, so the cached ranking must not outlive it.
+func TestRED_EpisodeSearch_SiblingPromoteDropsQueryCache(t *testing.T) {
+	dir := t.TempDir()
+	rankCalls := 0
+	rankAll := func(_ string, eps []EpisodeMeta) ([]EpisodeMeta, error) {
+		rankCalls++
+		return append([]EpisodeMeta(nil), eps...), nil
+	}
+	a := NewEpisodeStore(dir, rankAll)
+	b := NewEpisodeStore(dir, nil)
+	if err := a.Write("sess-trusted", "a trusted episode", 5); err != nil {
+		t.Fatal(err)
+	}
+	const pending = "sess-pending"
+	if err := a.WriteWithProvenance(pending, "an episode that read a web page", 5, EpisodeProvenance{Untrusted: true, Sources: []string{"browser"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Search("anything", 10)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("setup: Search = %d results, %v; want only the trusted episode", len(got), err)
+	}
+	if err := b.Promote(pending); err != nil {
+		t.Fatal(err)
+	}
+	got, err = a.Search("anything", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Search after a sibling promote = %d results (rank calls %d), want 2: the cached ranking outlived the change", len(got), rankCalls)
+	}
+}

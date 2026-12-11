@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -183,11 +184,13 @@ type EpisodeStore struct {
 	ttlDays        int     // evict episodes older than this many days; 0 disables TTL
 
 	// queryCache caches the last Search query result to avoid
-	// re-ranking identical queries on consecutive turns.
+	// re-ranking identical queries on consecutive turns. It is reused only
+	// for the same query over the same candidates (lastCandidates).
 	// Protected by muQuery.
-	lastQuery  string
-	lastResult []EpisodeMeta
-	muQuery    sync.RWMutex
+	lastQuery      string
+	lastCandidates []EpisodeMeta
+	lastResult     []EpisodeMeta
+	muQuery        sync.RWMutex
 }
 
 // NewEpisodeStore creates an EpisodeStore rooted at dir with lifecycle
@@ -511,18 +514,6 @@ func (e *EpisodeStore) Search(query string, limit int) ([]EpisodeMeta, error) {
 	// Check query cache under a single lock to close the window between the
 	// "same query?" check and the actual read. The old pattern (RLock/RUnlock
 	// then RLock again) allowed the cache to be invalidated in between.
-	e.muQuery.RLock()
-	if query == e.lastQuery && e.lastResult != nil {
-		result := make([]EpisodeMeta, len(e.lastResult))
-		copy(result, e.lastResult)
-		e.muQuery.RUnlock()
-		if limit > 0 && len(result) > limit {
-			result = result[:limit]
-		}
-		return result, nil
-	}
-	e.muQuery.RUnlock()
-
 	idx, err := e.ReadIndex()
 	if err != nil {
 		return nil, err
@@ -542,6 +533,23 @@ func (e *EpisodeStore) Search(query string, limit int) ([]EpisodeMeta, error) {
 		return nil, nil
 	}
 
+	// Reuse the cached ranking only for the same query over the same
+	// candidates: another store's promote, discard or write changes them
+	// without passing through this store's writeIndex. The check and the read
+	// happen under one lock so the cache cannot change in between.
+	e.muQuery.RLock()
+	if query == e.lastQuery && e.lastResult != nil && sameEpisodeCandidates(filtered, e.lastCandidates) {
+		result := make([]EpisodeMeta, len(e.lastResult))
+		copy(result, e.lastResult)
+		e.muQuery.RUnlock()
+		if limit > 0 && len(result) > limit {
+			result = result[:limit]
+		}
+		return result, nil
+	}
+	e.muQuery.RUnlock()
+	candidates := append([]EpisodeMeta(nil), filtered...)
+
 	ranked, err := e.rankFn(query, filtered)
 	if errors.Is(err, errNoRelevantEpisodes) {
 		// Explicit "none relevant" — honor it with an empty result.
@@ -554,6 +562,7 @@ func (e *EpisodeStore) Search(query string, limit int) ([]EpisodeMeta, error) {
 	// Cache result for this query
 	e.muQuery.Lock()
 	e.lastQuery = query
+	e.lastCandidates = candidates
 	e.lastResult = make([]EpisodeMeta, len(ranked))
 	copy(e.lastResult, ranked)
 	e.muQuery.Unlock()
@@ -978,10 +987,28 @@ func (e *EpisodeStore) writeIndex(idx []EpisodeMeta) error {
 	// query re-reads and re-ranks.
 	e.muQuery.Lock()
 	e.lastQuery = ""
+	e.lastCandidates = nil
 	e.lastResult = nil
 	e.muQuery.Unlock()
 
 	return nil
+}
+
+// sameEpisodeCandidates reports whether two candidate lists match entry for
+// entry in every field, so any change another store made to an entry counts.
+// CreatedAt is compared as an instant.
+func sameEpisodeCandidates(a, b []EpisodeMeta) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		x.CreatedAt, y.CreatedAt = x.CreatedAt.UTC(), y.CreatedAt.UTC()
+		if !reflect.DeepEqual(x, y) {
+			return false
+		}
+	}
+	return true
 }
 
 // truncateForIndex shortens the summary for the index entry (first 120 chars).
