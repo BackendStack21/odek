@@ -55,6 +55,7 @@ type AtomStore struct {
 }
 
 type metaCacheEntry struct {
+	info    os.FileInfo // stat of atoms.json when loaded (file identity)
 	size    int64
 	mod     time.Time
 	settled bool // mod was settled when observed (see observeFile)
@@ -62,10 +63,18 @@ type metaCacheEntry struct {
 }
 
 type chunkCacheEntry struct {
+	info    os.FileInfo // stat of the chunk when loaded (file identity)
 	mtime   time.Time
 	size    int64
 	settled bool // mtime was settled when observed (see observeFile)
 	text    string
+}
+
+// sameFileStamp reports whether info describes the same file (device and
+// inode), with the same mtime and size, as a cached stat.
+func sameFileStamp(cached, info os.FileInfo) bool {
+	return cached != nil && os.SameFile(cached, info) &&
+		info.ModTime().Equal(cached.ModTime()) && info.Size() == cached.Size()
 }
 
 // fileSettle is how much older than the moment it was observed a file's
@@ -76,10 +85,15 @@ type chunkCacheEntry struct {
 var fileSettle = 3 * time.Second // a var only so tests can pin the window
 
 // observeFile stats path and reports whether its mtime was settled: older
-// than fileSettle at a moment taken before the stat. A rewrite after that
+// than fileSettle at a moment taken before the stat. A write after that
 // moment gets an mtime no earlier than one clock tick before it, so a settled
-// mtime that is still equal on a later stat proves the file was not rewritten
-// since. An unsettled mtime may be shared by a same-tick rewrite.
+// mtime on the same file (device and inode, see sameFileStamp) that is still
+// equal on a later stat proves the file was not written since. The file
+// identity is what covers rename: a file renamed into place keeps the mtime
+// its temp file was written with, which may predate the observation, but it
+// is a different file, because the temp file existed beside the old one. The
+// rule assumes a local file clock that does not step back across the window.
+// An unsettled mtime may be shared by a same-tick rewrite.
 func observeFile(path string) (os.FileInfo, bool, error) {
 	at := time.Now()
 	info, err := os.Stat(path)
@@ -443,7 +457,7 @@ func (s *AtomStore) loadAtomsCachedLocked() ([]atomMeta, error) {
 	// The settle rule alone already makes a whole-second mtime safe; the
 	// Nanosecond guard is the older, stricter rule and is kept so such
 	// filesystems keep re-reading as before.
-	if c != nil && c.settled && c.size == info.Size() && c.mod.Equal(info.ModTime()) && c.mod.Nanosecond() != 0 {
+	if c != nil && c.settled && sameFileStamp(c.info, info) && c.mod.Nanosecond() != 0 {
 		return c.metas, nil
 	}
 	metas, err := s.loadAtomsLocked()
@@ -451,7 +465,7 @@ func (s *AtomStore) loadAtomsCachedLocked() ([]atomMeta, error) {
 		return nil, err
 	}
 	s.metaCacheMu.Lock()
-	s.metaCache = &metaCacheEntry{size: info.Size(), mod: info.ModTime(), settled: settled, metas: metas}
+	s.metaCache = &metaCacheEntry{info: info, size: info.Size(), mod: info.ModTime(), settled: settled, metas: metas}
 	s.metaCacheMu.Unlock()
 	return metas, nil
 }
@@ -547,9 +561,9 @@ func (s *AtomStore) chunkPath(id string) string {
 
 // chunkText reads an atom chunk through the stat-keyed cache: a repeated
 // List (each recall query) costs one Stat per unchanged atom instead of a
-// full file read. A cached chunk is served only while its size and settled
-// mtime (see observeFile) are unchanged, so external edits are picked up even
-// inside one clock tick.
+// full file read. A cached chunk is served only while it is the same file
+// with the same size and settled mtime (see observeFile), so external edits
+// are picked up even inside one clock tick or through a rename.
 func (s *AtomStore) chunkText(id string) (string, error) {
 	path := s.chunkPath(id)
 	info, settled, err := observeFile(path)
@@ -557,7 +571,7 @@ func (s *AtomStore) chunkText(id string) (string, error) {
 		return "", err
 	}
 	s.chunkCacheMu.Lock()
-	if c, ok := s.chunkCache[id]; ok && c.settled && c.size == info.Size() && c.mtime.Equal(info.ModTime()) {
+	if c, ok := s.chunkCache[id]; ok && c.settled && sameFileStamp(c.info, info) {
 		s.chunkCacheMu.Unlock()
 		return c.text, nil
 	}
@@ -579,7 +593,7 @@ func (s *AtomStore) chunkText(id string) (string, error) {
 	if len(s.chunkCache) >= 4096 {
 		s.chunkCache = make(map[string]chunkCacheEntry)
 	}
-	s.chunkCache[id] = chunkCacheEntry{mtime: info.ModTime(), size: info.Size(), settled: settled, text: text}
+	s.chunkCache[id] = chunkCacheEntry{info: info, mtime: info.ModTime(), size: info.Size(), settled: settled, text: text}
 	s.chunkCacheMu.Unlock()
 	return text, nil
 }

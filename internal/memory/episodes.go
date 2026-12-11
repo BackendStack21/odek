@@ -87,7 +87,7 @@ func lockEpisodes(dir string) (func(), error) {
 func (e *EpisodeStore) invalidateIndexCache() {
 	e.muCache.Lock()
 	e.idxCache = nil
-	e.idxMtime, e.idxSize, e.idxSettled = time.Time{}, 0, false
+	e.idxInfo, e.idxMtime, e.idxSize, e.idxSettled = nil, time.Time{}, 0, false
 	e.muCache.Unlock()
 }
 
@@ -100,10 +100,15 @@ func (e *EpisodeStore) invalidateIndexCache() {
 var indexSettle = 3 * time.Second // a var only so tests can pin the window
 
 // observeIndex stats index.json and reports whether its mtime was settled:
-// older than indexSettle at a moment taken before the stat. A rewrite after
+// older than indexSettle at a moment taken before the stat. A write after
 // that moment gets an mtime no earlier than one clock tick before it, so a
-// settled mtime that is still equal on a later stat proves the file was not
-// rewritten since. An unsettled mtime may be shared by a same-tick rewrite.
+// settled mtime on the same file (device and inode, see sameIndexStamp) that
+// is still equal on a later stat proves the file was not written since. The
+// file identity is what covers rename: a file renamed into place keeps the
+// mtime its temp file was written with, which may predate the observation,
+// but it is a different file, because the temp file existed beside the old
+// one. The rule assumes a local file clock that does not step back across
+// the window. An unsettled mtime may be shared by a same-tick rewrite.
 func observeIndex(path string) (os.FileInfo, bool, error) {
 	at := time.Now()
 	info, err := os.Stat(path)
@@ -119,10 +124,17 @@ func observeIndex(path string) (os.FileInfo, bool, error) {
 func (e *EpisodeStore) setIndexCacheLocked(idx []EpisodeMeta, info os.FileInfo, settled bool, statErr error) {
 	e.idxCache = idx
 	if statErr != nil {
-		e.idxMtime, e.idxSize, e.idxSettled = time.Time{}, 0, false
+		e.idxInfo, e.idxMtime, e.idxSize, e.idxSettled = nil, time.Time{}, 0, false
 		return
 	}
-	e.idxMtime, e.idxSize, e.idxSettled = info.ModTime(), info.Size(), settled
+	e.idxInfo, e.idxMtime, e.idxSize, e.idxSettled = info, info.ModTime(), info.Size(), settled
+}
+
+// sameIndexStamp reports whether info describes the same file, with the same
+// mtime and size, as the cached stamp. Caller holds muCache.
+func (e *EpisodeStore) sameIndexStamp(info os.FileInfo) bool {
+	return e.idxInfo != nil && os.SameFile(e.idxInfo, info) &&
+		info.ModTime().Equal(e.idxMtime) && info.Size() == e.idxSize
 }
 
 // EpisodeMeta holds metadata for a single episode.
@@ -147,8 +159,8 @@ type RankStrategy func(query string, episodes []EpisodeMeta) ([]EpisodeMeta, err
 // The in-memory idxCache avoids reading + unmarshalling index.json from
 // disk on every FormatEpisodeContext call (which fires every loop turn).
 // The cache is invalidated after every write and is only served while
-// index.json still has the size and settled mtime it was loaded with (see
-// observeIndex), so a sibling EpisodeStore (odek serve builds one
+// index.json is still the same file with the size and settled mtime it was
+// loaded with (see observeIndex), so a sibling EpisodeStore (odek serve builds one
 // MemoryManager per WebSocket) or another process cannot leave it serving a
 // stale promotion bit, even when it rewrote the file inside one clock tick.
 type EpisodeStore struct {
@@ -158,6 +170,7 @@ type EpisodeStore struct {
 	idxCache   []EpisodeMeta // cached index, nil = not loaded
 	idxMtime   time.Time     // mtime of index.json when idxCache was loaded
 	idxSize    int64         // size of index.json when idxCache was loaded
+	idxInfo    os.FileInfo   // stat of index.json when idxCache was loaded (file identity)
 	idxSettled bool          // idxMtime was settled when observed (see observeIndex)
 	muCache    sync.RWMutex  // fine-grained lock for cache reads
 
@@ -463,16 +476,16 @@ func (e *EpisodeStore) EpisodePendingReview(sessionID string) bool {
 // index file doesn't exist yet. Entries are ordered newest-first.
 //
 // Uses an in-memory cache to avoid disk I/O on every Search() call. The cache
-// is replaced after every writeIndex() and served only while index.json keeps
-// the size and settled mtime it was loaded with (see observeIndex).
+// is replaced after every writeIndex() and served only while index.json is
+// still the same file with the size and settled mtime it was loaded with (see
+// observeIndex).
 func (e *EpisodeStore) ReadIndex() ([]EpisodeMeta, error) {
 	idxPath := filepath.Join(e.dir, episodeIndexFile)
 	// Stat before reading: a rewrite that lands while the file is read then
 	// leaves the cache recorded as older than its content, never newer.
 	info, settled, statErr := observeIndex(idxPath)
 	e.muCache.RLock()
-	if e.idxCache != nil && e.idxSettled && statErr == nil &&
-		info.ModTime().Equal(e.idxMtime) && info.Size() == e.idxSize {
+	if e.idxCache != nil && e.idxSettled && statErr == nil && e.sameIndexStamp(info) {
 		cpy := make([]EpisodeMeta, len(e.idxCache))
 		copy(cpy, e.idxCache)
 		e.muCache.RUnlock()

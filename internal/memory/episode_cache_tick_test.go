@@ -236,3 +236,65 @@ func TestReadIndex_CorruptOrUnreadableIndexIsAnError(t *testing.T) {
 		t.Fatalf("ReadIndex on an unreadable index = %v, want a read error", err)
 	}
 }
+
+// renameInWithMtime stands in for an atomic writer that wrote its temp file
+// in the tick the current file was written and stalled past the settle window
+// before renaming it into place: the new file arrives carrying the old mtime.
+func renameInWithMtime(t *testing.T, path string, data []byte, mtime time.Time) {
+	t.Helper()
+	tmp := path + ".renamed-in"
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmp, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A settled mtime is no proof when the new file is renamed in: rename keeps
+// the mtime its temp file was written with. The renamed-in file is a
+// different file, and the cache must notice.
+func TestRED_EpisodeIndex_RenamedInFileWithSettledMtimeIsSeen(t *testing.T) {
+	dir := t.TempDir()
+	a := NewEpisodeStore(dir, nil)
+	const id = "sess-renamed-in"
+	if err := a.WriteWithProvenance(id, "an episode that read a web page", 5, EpisodeProvenance{Untrusted: true, Sources: []string{"browser"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Promote(id); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, episodeIndexFile)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ReadIndex(); err != nil {
+		t.Fatal(err)
+	}
+	a.muCache.RLock()
+	settled := a.idxSettled
+	a.muCache.RUnlock()
+	if !settled {
+		t.Fatal("setup: an hour-old index should be cached as settled")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapped := bytes.Replace(data, []byte(`"user_approved"`), []byte(`"auto_approved"`), 1)
+	if bytes.Equal(swapped, data) || len(swapped) != len(data) {
+		t.Fatal("setup: rewrite must change the bytes and keep the length")
+	}
+	renameInWithMtime(t, path, swapped, old)
+	idx, err := a.ReadIndex()
+	if err != nil || len(idx) != 1 {
+		t.Fatalf("ReadIndex = %+v, %v", idx, err)
+	}
+	if p := idx[0].Provenance; p.UserApproved || !p.AutoApproved {
+		t.Fatalf("ReadIndex served the cached provenance %+v after a renamed-in file kept the settled mtime", p)
+	}
+}
