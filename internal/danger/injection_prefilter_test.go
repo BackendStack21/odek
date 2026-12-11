@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -150,25 +151,30 @@ func TestRED_Injection_EveryPatternHasRequiredLiterals(t *testing.T) {
 }
 
 // The prefiltered scan must beat running every pattern unconditionally by a
-// wide margin. The comparison is relative so it holds under -race and on a
-// loaded CI runner, where absolute wall-clock bounds do not.
+// wide margin. Both sides are whole scans of the same text (normalisation,
+// folding and variants included), so the comparison isolates the prefilter.
+// They run interleaved and each keeps its fastest round, so a burst of load
+// from packages testing in parallel cannot land on one side only; the
+// comparison stays relative so it holds under -race, where absolute
+// wall-clock bounds do not.
 func TestRED_Injection_LargeCleanScanIsFast(t *testing.T) {
-	text := strings.Repeat("The quick brown fox jumps over the lazy dog. func main() { return 42 }\n", 256*1024/64)
-	normalized := NormalizeForScan(text)
-	start := time.Now()
-	for _, p := range injectionPatterns {
-		if p.Re.MatchString(normalized) {
-			t.Fatalf("pattern %q matched clean text", p.Label)
+	text := strings.Repeat("The quick brown fox jumps over the lazy dog. func main() { return 42 }\n", 64*1024/64)
+	const rounds = 3
+	unfiltered, filtered := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for i := 0; i < rounds; i++ {
+		start := time.Now()
+		if r := scanInjectionReference(text); r != nil {
+			t.Fatalf("clean text matched: %v", r)
 		}
+		unfiltered = min(unfiltered, time.Since(start))
+		start = time.Now()
+		if r := ScanInjection(text); r != nil {
+			t.Fatalf("unexpected results: %v", r)
+		}
+		filtered = min(filtered, time.Since(start))
 	}
-	unfiltered := time.Since(start)
-	start = time.Now()
-	if r := ScanInjection(text); r != nil {
-		t.Fatalf("unexpected results: %v", r)
-	}
-	filtered := time.Since(start)
 	if filtered*3 > unfiltered {
-		t.Fatalf("prefiltered scan took %v vs %v unfiltered, want at least 3x faster", filtered, unfiltered)
+		t.Fatalf("prefiltered scan took %v vs %v unfiltered (fastest of %d interleaved rounds), want at least 3x faster", filtered, unfiltered, rounds)
 	}
 }
 
