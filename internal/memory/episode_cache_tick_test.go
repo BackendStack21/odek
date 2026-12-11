@@ -9,6 +9,14 @@ import (
 	"time"
 )
 
+// pinIndexSettle sets indexSettle for one test.
+func pinIndexSettle(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := indexSettle
+	indexSettle = d
+	t.Cleanup(func() { indexSettle = old })
+}
+
 // tickRewrite stands in for a coarse file clock: after a rewrite by another
 // store or process inside one clock tick, index.json keeps the mtime it had.
 func tickRewrite(t *testing.T, path string, rewrite func()) {
@@ -51,6 +59,8 @@ func TestRED_EpisodeIndex_SameTickPromoteIsSeen(t *testing.T) {
 // (or an atomic one that recycles the inode) inside one tick leaves size,
 // inode and mtime unchanged, and the cache must still not serve old content.
 func TestRED_EpisodeIndex_SameTickSameSizeRewriteIsSeen(t *testing.T) {
+	// The forced-equal mtime must stay unsettled however slow the runner is.
+	pinIndexSettle(t, time.Hour)
 	dir := t.TempDir()
 	a := NewEpisodeStore(dir, nil)
 	const id = "sess-tick-samesize"

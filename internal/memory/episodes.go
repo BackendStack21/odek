@@ -524,9 +524,6 @@ func (e *EpisodeStore) ReadIndex() ([]EpisodeMeta, error) {
 // Search returns the most relevant episodes for a query, ranked by the
 // configured RankStrategy. Limited to limit results.
 func (e *EpisodeStore) Search(query string, limit int) ([]EpisodeMeta, error) {
-	// Check query cache under a single lock to close the window between the
-	// "same query?" check and the actual read. The old pattern (RLock/RUnlock
-	// then RLock again) allowed the cache to be invalidated in between.
 	idx, err := e.ReadIndex()
 	if err != nil {
 		return nil, err

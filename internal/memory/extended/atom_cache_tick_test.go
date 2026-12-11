@@ -34,6 +34,8 @@ func tickRewrite(t *testing.T, path string, rewrite func()) {
 // running daemon) inside one clock tick keeps its chunk mtime; the chunk
 // cache must not keep serving the old text.
 func TestRED_AtomChunkCache_SameTickRewriteIsSeen(t *testing.T) {
+	// The forced-equal mtime must stay unsettled however slow the runner is.
+	pinFileSettle(t, time.Hour)
 	dir := t.TempDir()
 	a := NewAtomStore(dir)
 	b := NewAtomStore(dir)
@@ -63,6 +65,8 @@ func TestRED_AtomChunkCache_SameTickRewriteIsSeen(t *testing.T) {
 // bytes) keeps size and mtime; the metadata cache must not keep serving the
 // old class.
 func TestRED_AtomMetaCache_SameTickSameSizeRewriteIsSeen(t *testing.T) {
+	// The forced-equal mtime must stay unsettled however slow the runner is.
+	pinFileSettle(t, time.Hour)
 	dir := t.TempDir()
 	a := NewAtomStore(dir)
 	const id = "20260101-metatickmmmmmmm"
@@ -192,5 +196,42 @@ func TestAtomChunkCache_MissingOrUnreadableChunkIsAnError(t *testing.T) {
 	}
 	if _, ok := a.chunkCache[id]; ok {
 		t.Fatal("a failed read must not be cached")
+	}
+}
+
+// The settle rule must not turn the caches off: with the real window, an
+// hour-old chunk and atoms.json are served from memory until they change.
+func TestAtomCaches_SettledStampsAreServed(t *testing.T) {
+	dir := t.TempDir()
+	a := NewAtomStore(dir)
+	const id = "20260101-settledhitmmmmm"
+	if err := a.Add(testAtom(id, "first text"), 0); err != nil {
+		t.Fatal(err)
+	}
+	old := settledPast()
+	for _, p := range []string{a.chunkPath(id), a.atomsFile} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.List(); err != nil {
+		t.Fatal(err)
+	}
+	parses := a.atomsParses.Load()
+	a.chunkCacheMu.Lock()
+	entry := a.chunkCache[id]
+	entry.text = "CACHED"
+	a.chunkCache[id] = entry
+	a.chunkCacheMu.Unlock()
+
+	got, err := a.List()
+	if err != nil || len(got) != 1 {
+		t.Fatalf("List = %+v, %v", got, err)
+	}
+	if got[0].Text != "CACHED" {
+		t.Fatalf("List text = %q, want the settled chunk cache to be served", got[0].Text)
+	}
+	if n := a.atomsParses.Load() - parses; n != 0 {
+		t.Fatalf("List re-parsed a settled atoms.json %d times, want 0", n)
 	}
 }
