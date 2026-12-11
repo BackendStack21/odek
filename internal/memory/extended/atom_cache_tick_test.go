@@ -62,8 +62,9 @@ func TestRED_AtomChunkCache_SameTickRewriteIsSeen(t *testing.T) {
 
 // atoms.json carries each atom's source class, which decides its trust. A
 // same-length rewrite inside one tick (user_said and file_read are both nine
-// bytes) keeps size and mtime; the metadata cache must not keep serving the
-// old class.
+// bytes) keeps size and mtime; a metadata cache filled by reading another
+// writer's file must not keep serving the old class. (A store's own write is
+// trusted on file identity alone; see metaCacheEntry.own.)
 func TestRED_AtomMetaCache_SameTickSameSizeRewriteIsSeen(t *testing.T) {
 	// The forced-equal mtime must stay unsettled however slow the runner is.
 	pinFileSettle(t, time.Hour)
@@ -72,7 +73,7 @@ func TestRED_AtomMetaCache_SameTickSameSizeRewriteIsSeen(t *testing.T) {
 	const id = "20260101-metatickmmmmmmm"
 	atom := testAtom(id, "the user likes tabs")
 	atom.SourceClass = SourceUserSaid
-	if err := a.Add(atom, 0); err != nil {
+	if err := NewAtomStore(dir).Add(atom, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := a.List(); err != nil || len(got) != 1 || got[0].SourceClass != SourceUserSaid {
@@ -233,5 +234,58 @@ func TestAtomCaches_SettledStampsAreServed(t *testing.T) {
 	}
 	if n := a.atomsParses.Load() - parses; n != 0 {
 		t.Fatalf("List re-parsed a settled atoms.json %d times, want 0", n)
+	}
+}
+
+// Extraction adds atoms in bursts, and the Gets that follow each Add (dedup,
+// association checks) land inside the settle window. They must not re-parse
+// atoms.json each time: what the store wrote itself, under the store lock,
+// is what is on disk.
+func TestRED_AtomMetaCache_OwnWriteServesGetsInsideTheWindow(t *testing.T) {
+	pinFileSettle(t, time.Hour) // nothing settles during the test
+	a := NewAtomStore(t.TempDir())
+	const id = "20260101-ownwritemmmmmmm"
+	if err := a.Add(testAtom(id, "the user likes tabs"), 0); err != nil {
+		t.Fatal(err)
+	}
+	before := a.atomsParses.Load()
+	for i := 0; i < 5; i++ {
+		if _, err := a.Get(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := a.atomsParses.Load() - before; n > 1 {
+		t.Fatalf("5 Gets after an Add parsed atoms.json %d times, want at most 1", n)
+	}
+}
+
+// The store's own write is trusted only while atoms.json is still that file:
+// another writer's rename brings a different file even when it carries the
+// same mtime and size.
+func TestAtomMetaCache_OwnWriteYieldsToARenamedInFile(t *testing.T) {
+	pinFileSettle(t, time.Hour)
+	a := NewAtomStore(t.TempDir())
+	const id = "20260101-ownrenamemmmmmm"
+	atom := testAtom(id, "the user likes tabs")
+	atom.SourceClass = SourceUserSaid
+	if err := a.Add(atom, 0); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(a.atomsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(a.atomsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapped := bytes.Replace(data, []byte(`"`+SourceUserSaid+`"`), []byte(`"`+SourceFileRead+`"`), 1)
+	renameInWithMtime(t, a.atomsFile, swapped, info.ModTime())
+	got, err := a.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SourceClass != SourceFileRead {
+		t.Fatalf("Get served source class %q after a renamed-in atoms.json, want %q", got.SourceClass, SourceFileRead)
 	}
 }

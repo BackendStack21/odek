@@ -59,7 +59,14 @@ type metaCacheEntry struct {
 	size    int64
 	mod     time.Time
 	settled bool // mod was settled when observed (see observeFile)
-	metas   []atomMeta
+	// own marks metas this store wrote itself under the store lock: they are
+	// what the file held when stamped, so the stamp is trusted unsettled.
+	// Another odek writer renames a new file in, which sameFileStamp sees.
+	// What it cannot see is an in-place, same-length edit by some other tool
+	// inside the same clock tick as the write; that is the price of not
+	// re-parsing atoms.json on every read that follows a burst of writes.
+	own   bool
+	metas []atomMeta
 }
 
 type chunkCacheEntry struct {
@@ -457,7 +464,7 @@ func (s *AtomStore) loadAtomsCachedLocked() ([]atomMeta, error) {
 	// The settle rule alone already makes a whole-second mtime safe; the
 	// Nanosecond guard is the older, stricter rule and is kept so such
 	// filesystems keep re-reading as before.
-	if c != nil && c.settled && sameFileStamp(c.info, info) && c.mod.Nanosecond() != 0 {
+	if c != nil && (c.settled || c.own) && sameFileStamp(c.info, info) && c.mod.Nanosecond() != 0 {
 		return c.metas, nil
 	}
 	metas, err := s.loadAtomsLocked()
@@ -505,6 +512,15 @@ func (s *AtomStore) saveAtomsLocked(metas []atomMeta) error {
 	s.metaCacheMu.Unlock()
 	if err := fsatomic.WriteFile(s.atomsFile, data, 0600); err != nil {
 		return fmt.Errorf("extended store: write atoms.json: %w", err)
+	}
+	// Keep what was just written as the cache, so the reads that follow a
+	// burst of writes (dedup and association checks during extraction) do not
+	// re-parse the file inside the settle window. The caller holds the store
+	// lock, so nothing else wrote between the write and this stat.
+	if info, err := os.Stat(s.atomsFile); err == nil {
+		s.metaCacheMu.Lock()
+		s.metaCache = &metaCacheEntry{info: info, size: info.Size(), mod: info.ModTime(), own: true, metas: append([]atomMeta(nil), metas...)}
+		s.metaCacheMu.Unlock()
 	}
 	return nil
 }
