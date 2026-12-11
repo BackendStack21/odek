@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -86,8 +87,54 @@ func lockEpisodes(dir string) (func(), error) {
 func (e *EpisodeStore) invalidateIndexCache() {
 	e.muCache.Lock()
 	e.idxCache = nil
-	e.idxMtime = time.Time{}
+	e.idxInfo, e.idxMtime, e.idxSize, e.idxSettled = nil, time.Time{}, 0, false
 	e.muCache.Unlock()
+}
+
+// indexSettle is how much older than the moment it was observed an index
+// mtime must be before the cache relies on it. File clocks tick coarsely
+// (ext4, tmpfs: a few ms; HFS+, ext3: 1 s; FAT: 2 s), so another store or
+// process that rewrites index.json inside one tick leaves the mtime, and with
+// an in-place or inode-recycling rewrite the size and inode too, exactly as
+// they were.
+var indexSettle = 3 * time.Second // a var only so tests can pin the window
+
+// observeIndex stats index.json and reports whether its mtime was settled:
+// older than indexSettle at a moment taken before the stat. A write after
+// that moment gets an mtime no earlier than one clock tick before it, so a
+// settled mtime on the same file (device and inode, see sameIndexStamp) that
+// is still equal on a later stat proves the file was not written since. The
+// file identity is what covers rename: a file renamed into place keeps the
+// mtime its temp file was written with, which may predate the observation,
+// but it is a different file, because the temp file existed beside the old
+// one. The rule assumes a local file clock that does not step back across
+// the window. An unsettled mtime may be shared by a same-tick rewrite.
+func observeIndex(path string) (os.FileInfo, bool, error) {
+	at := time.Now()
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	return info, info.ModTime().Before(at.Add(-indexSettle)), nil
+}
+
+// setIndexCacheLocked stores idx as the cached index together with what was
+// observed of index.json before idx was read (or after it was written).
+// Caller holds muCache for writing.
+func (e *EpisodeStore) setIndexCacheLocked(idx []EpisodeMeta, info os.FileInfo, settled bool, statErr error) {
+	e.idxCache = idx
+	if statErr != nil {
+		e.idxInfo, e.idxMtime, e.idxSize, e.idxSettled = nil, time.Time{}, 0, false
+		return
+	}
+	e.idxInfo, e.idxMtime, e.idxSize, e.idxSettled = info, info.ModTime(), info.Size(), settled
+}
+
+// sameIndexStamp reports whether info describes the same file, with the same
+// mtime and size, as the cached stamp. Caller holds muCache.
+func (e *EpisodeStore) sameIndexStamp(info os.FileInfo) bool {
+	return e.idxInfo != nil && os.SameFile(e.idxInfo, info) &&
+		info.ModTime().Equal(e.idxMtime) && info.Size() == e.idxSize
 }
 
 // EpisodeMeta holds metadata for a single episode.
@@ -111,16 +158,21 @@ type RankStrategy func(query string, episodes []EpisodeMeta) ([]EpisodeMeta, err
 //
 // The in-memory idxCache avoids reading + unmarshalling index.json from
 // disk on every FormatEpisodeContext call (which fires every loop turn).
-// The cache is invalidated after every write and is also discarded when
-// the on-disk mtime changes, so a sibling EpisodeStore (odek serve builds
-// one MemoryManager per WebSocket) cannot serve a stale promotion bit.
+// The cache is invalidated after every write and is only served while
+// index.json is still the same file with the size and settled mtime it was
+// loaded with (see observeIndex), so a sibling EpisodeStore (odek serve builds one
+// MemoryManager per WebSocket) or another process cannot leave it serving a
+// stale promotion bit, even when it rewrote the file inside one clock tick.
 type EpisodeStore struct {
-	mu       sync.Mutex
-	dir      string
-	rankFn   RankStrategy
-	idxCache []EpisodeMeta // cached index, nil = not loaded
-	idxMtime time.Time     // mtime of index.json when idxCache was loaded
-	muCache  sync.RWMutex  // fine-grained lock for cache reads
+	mu         sync.Mutex
+	dir        string
+	rankFn     RankStrategy
+	idxCache   []EpisodeMeta // cached index, nil = not loaded
+	idxMtime   time.Time     // mtime of index.json when idxCache was loaded
+	idxSize    int64         // size of index.json when idxCache was loaded
+	idxInfo    os.FileInfo   // stat of index.json when idxCache was loaded (file identity)
+	idxSettled bool          // idxMtime was settled when observed (see observeIndex)
+	muCache    sync.RWMutex  // fine-grained lock for cache reads
 
 	// newEmbedder builds the embedding backend used for per-turn recall
 	// (via sharedEpisodeIndex) and write-time dedup. A factory rather than
@@ -145,11 +197,13 @@ type EpisodeStore struct {
 	ttlDays        int     // evict episodes older than this many days; 0 disables TTL
 
 	// queryCache caches the last Search query result to avoid
-	// re-ranking identical queries on consecutive turns.
+	// re-ranking identical queries on consecutive turns. It is reused only
+	// for the same query over the same candidates (lastCandidates).
 	// Protected by muQuery.
-	lastQuery  string
-	lastResult []EpisodeMeta
-	muQuery    sync.RWMutex
+	lastQuery      string
+	lastCandidates []EpisodeMeta
+	lastResult     []EpisodeMeta
+	muQuery        sync.RWMutex
 }
 
 // NewEpisodeStore creates an EpisodeStore rooted at dir with lifecycle
@@ -421,24 +475,23 @@ func (e *EpisodeStore) EpisodePendingReview(sessionID string) bool {
 // ReadIndex reads the episode index from disk. Returns empty slice if the
 // index file doesn't exist yet. Entries are ordered newest-first.
 //
-// Uses an in-memory cache to avoid disk I/O on every Search() call.
-// The cache is invalidated after every writeIndex().
+// Uses an in-memory cache to avoid disk I/O on every Search() call. The cache
+// is replaced after every writeIndex() and served only while index.json is
+// still the same file with the size and settled mtime it was loaded with (see
+// observeIndex).
 func (e *EpisodeStore) ReadIndex() ([]EpisodeMeta, error) {
 	idxPath := filepath.Join(e.dir, episodeIndexFile)
-	// Fast path: return cached index if the on-disk mtime still matches.
+	// Stat before reading: a rewrite that lands while the file is read then
+	// leaves the cache recorded as older than its content, never newer.
+	info, settled, statErr := observeIndex(idxPath)
 	e.muCache.RLock()
-	if e.idxCache != nil {
-		cached := e.idxCache
-		mtime := e.idxMtime
+	if e.idxCache != nil && e.idxSettled && statErr == nil && e.sameIndexStamp(info) {
+		cpy := make([]EpisodeMeta, len(e.idxCache))
+		copy(cpy, e.idxCache)
 		e.muCache.RUnlock()
-		if info, err := os.Stat(idxPath); err == nil && info.ModTime().Equal(mtime) {
-			cpy := make([]EpisodeMeta, len(cached))
-			copy(cpy, cached)
-			return cpy, nil
-		}
-	} else {
-		e.muCache.RUnlock()
+		return cpy, nil
 	}
+	e.muCache.RUnlock()
 
 	// Slow path: read from disk.
 	data, err := os.ReadFile(idxPath)
@@ -457,15 +510,9 @@ func (e *EpisodeStore) ReadIndex() ([]EpisodeMeta, error) {
 		return idx[i].CreatedAt.After(idx[j].CreatedAt)
 	})
 
-	var mtime time.Time
-	if info, err := os.Stat(idxPath); err == nil {
-		mtime = info.ModTime()
-	}
-
 	// Populate cache.
 	e.muCache.Lock()
-	e.idxCache = idx
-	e.idxMtime = mtime
+	e.setIndexCacheLocked(idx, info, settled, statErr)
 	e.muCache.Unlock()
 
 	// Return a copy to prevent callers from mutating the cache.
@@ -477,21 +524,6 @@ func (e *EpisodeStore) ReadIndex() ([]EpisodeMeta, error) {
 // Search returns the most relevant episodes for a query, ranked by the
 // configured RankStrategy. Limited to limit results.
 func (e *EpisodeStore) Search(query string, limit int) ([]EpisodeMeta, error) {
-	// Check query cache under a single lock to close the window between the
-	// "same query?" check and the actual read. The old pattern (RLock/RUnlock
-	// then RLock again) allowed the cache to be invalidated in between.
-	e.muQuery.RLock()
-	if query == e.lastQuery && e.lastResult != nil {
-		result := make([]EpisodeMeta, len(e.lastResult))
-		copy(result, e.lastResult)
-		e.muQuery.RUnlock()
-		if limit > 0 && len(result) > limit {
-			result = result[:limit]
-		}
-		return result, nil
-	}
-	e.muQuery.RUnlock()
-
 	idx, err := e.ReadIndex()
 	if err != nil {
 		return nil, err
@@ -511,6 +543,23 @@ func (e *EpisodeStore) Search(query string, limit int) ([]EpisodeMeta, error) {
 		return nil, nil
 	}
 
+	// Reuse the cached ranking only for the same query over the same
+	// candidates: another store's promote, discard or write changes them
+	// without passing through this store's writeIndex. The check and the read
+	// happen under one lock so the cache cannot change in between.
+	e.muQuery.RLock()
+	if query == e.lastQuery && e.lastResult != nil && sameEpisodeCandidates(filtered, e.lastCandidates) {
+		result := make([]EpisodeMeta, len(e.lastResult))
+		copy(result, e.lastResult)
+		e.muQuery.RUnlock()
+		if limit > 0 && len(result) > limit {
+			result = result[:limit]
+		}
+		return result, nil
+	}
+	e.muQuery.RUnlock()
+	candidates := append([]EpisodeMeta(nil), filtered...)
+
 	ranked, err := e.rankFn(query, filtered)
 	if errors.Is(err, errNoRelevantEpisodes) {
 		// Explicit "none relevant" — honor it with an empty result.
@@ -523,6 +572,7 @@ func (e *EpisodeStore) Search(query string, limit int) ([]EpisodeMeta, error) {
 	// Cache result for this query
 	e.muQuery.Lock()
 	e.lastQuery = query
+	e.lastCandidates = candidates
 	e.lastResult = make([]EpisodeMeta, len(ranked))
 	copy(e.lastResult, ranked)
 	e.muQuery.Unlock()
@@ -937,11 +987,9 @@ func (e *EpisodeStore) writeIndex(idx []EpisodeMeta) error {
 	sort.Slice(sorted, func(i, j int) bool {
 		return sorted[i].CreatedAt.After(sorted[j].CreatedAt)
 	})
+	info, settled, statErr := observeIndex(idxPath)
 	e.muCache.Lock()
-	e.idxCache = sorted
-	if info, err := os.Stat(idxPath); err == nil {
-		e.idxMtime = info.ModTime()
-	}
+	e.setIndexCacheLocked(sorted, info, settled, statErr)
 	e.muCache.Unlock()
 
 	// The corpus changed — a cached Search result (lastQuery/lastResult) would
@@ -949,10 +997,28 @@ func (e *EpisodeStore) writeIndex(idx []EpisodeMeta) error {
 	// query re-reads and re-ranks.
 	e.muQuery.Lock()
 	e.lastQuery = ""
+	e.lastCandidates = nil
 	e.lastResult = nil
 	e.muQuery.Unlock()
 
 	return nil
+}
+
+// sameEpisodeCandidates reports whether two candidate lists match entry for
+// entry in every field, so any change another store made to an entry counts.
+// CreatedAt is compared as an instant.
+func sameEpisodeCandidates(a, b []EpisodeMeta) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		x.CreatedAt, y.CreatedAt = x.CreatedAt.UTC(), y.CreatedAt.UTC()
+		if !reflect.DeepEqual(x, y) {
+			return false
+		}
+	}
+	return true
 }
 
 // truncateForIndex shortens the summary for the index entry (first 120 chars).

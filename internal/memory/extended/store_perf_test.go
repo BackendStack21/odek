@@ -11,6 +11,7 @@ import (
 func perfAtomID(i int) string { return fmt.Sprintf("a1b2c3d4e5f6a7b8c9d0e1f2a3b4%04x", i) }
 
 func TestRED_Extended_ListParsesAtomsJSONOncePerChange(t *testing.T) {
+	pinFileSettle(t, 0) // atoms.json was just written; this test is about hits
 	s := NewAtomStore(t.TempDir())
 	for i := 0; i < 5; i++ {
 		a := MemoryAtom{ID: perfAtomID(i), Text: "atom text", CreatedAt: time.Now().Add(time.Duration(i) * time.Second)}

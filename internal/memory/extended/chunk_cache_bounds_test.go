@@ -53,6 +53,7 @@ func TestAtomStoreChunkCache_CapsAt4096WithWholesaleReset(t *testing.T) {
 // A second read of an unchanged chunk must hit the cache (same mtime),
 // and a chunk whose on-disk mtime changed must be re-read.
 func TestAtomStoreChunkCache_HitThenMissOnMtimeChange(t *testing.T) {
+	pinFileSettle(t, 0) // the chunk was just written; this test is about hits
 	dir := t.TempDir()
 	s := NewAtomStore(dir)
 	id := "20260101-hitmapmmmmmmmmm"
@@ -71,8 +72,9 @@ func TestAtomStoreChunkCache_HitThenMissOnMtimeChange(t *testing.T) {
 		s.chunkCacheMu.Unlock()
 		t.Fatalf("chunk not cached after first read (text %q)", cached)
 	}
-	// Same mtime with planted text: a second read must serve the cache.
-	s.chunkCache[id] = chunkCacheEntry{mtime: entry.mtime, text: "CACHED"}
+	// Same stamp with planted text: a second read must serve the cache.
+	entry.text = "CACHED"
+	s.chunkCache[id] = entry
 	s.chunkCacheMu.Unlock()
 
 	got, err := s.chunkText(id)
