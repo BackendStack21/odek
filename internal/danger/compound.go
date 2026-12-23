@@ -1001,10 +1001,7 @@ func functionCallAt(stage []string, funcs map[string]*shNode) int {
 	if len(funcs) == 0 {
 		return -1
 	}
-	k := 0
-	for k < len(stage) && isAssignment(stage[k]) {
-		k++
-	}
+	k := aliasCommandWord(stage)
 	if k < len(stage) && funcs[stage[k]] != nil {
 		return k
 	}

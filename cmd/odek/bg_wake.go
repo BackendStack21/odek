@@ -406,10 +406,15 @@ func (wsWakeRouter) Post(sessionID string, item wsClientMsg) bool {
 	if sessionHasActiveRun(sessionID) {
 		return false
 	}
-	for _, c := range wsConnsForSession(sessionID) {
+	conns := wsConnsForSession(sessionID)
+	// Per-session busy exclusion: if ANY connection bound to this session is
+	// busy, abort rather than waking a sibling tab.
+	for _, c := range conns {
 		if c.isBusy() {
-			continue
+			return false
 		}
+	}
+	for _, c := range conns {
 		slot, _ := c.wakeTarget()
 		if slot == nil {
 			continue

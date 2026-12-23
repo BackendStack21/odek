@@ -243,6 +243,9 @@ func (t *transcribeTool) transcribeProvider(args transcribeArgs, source string) 
 	if err != nil {
 		return jsonResult(transcribeResult{Error: fmt.Sprintf("cannot read audio file %q: %v", args.Path, err)})
 	}
+	if int64(len(data)) > maxBytes {
+		return jsonResult(transcribeResult{Error: fmt.Sprintf("audio file too large (exceeds max %d bytes)", maxBytes)})
+	}
 	lang := args.Language
 	if lang == "" {
 		lang = t.transcriptionCfg.Language
@@ -414,12 +417,18 @@ func (t *transcribeTool) Call(argsJSON string) (result string, err error) {
 		return jsonError(err.Error())
 	}
 
-	// Security: classify the audio file path
+	// Security: resolve directory symlinks before classifying and prompting so
+	// the approval card displays the real target path.
+	resolvedPath, err := resolveReadPath(args.Path)
+	if err != nil {
+		resolvedPath = args.Path
+	}
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "transcribe", Resource: args.Path, Risk: classifyResolvedPath(args.Path),
+		Name: "transcribe", Resource: resolvedPath, Risk: danger.ClassifyPath(resolvedPath),
 	}, nil); err != nil {
 		return jsonError(err.Error())
 	}
+	args.Path = resolvedPath
 	// The provider STT backend uploads the audio to a third-party endpoint,
 	// so it is additionally classified as network egress.
 	if t.speech != nil {
@@ -439,28 +448,60 @@ func (t *transcribeTool) Call(argsJSON string) (result string, err error) {
 		})
 	}
 	info, err := f.Stat()
-	f.Close()
 	if err != nil {
+		f.Close()
 		return jsonResult(transcribeResult{
 			Error: fmt.Sprintf("cannot stat audio file %q: %v", args.Path, err),
 		})
 	}
 	const maxAudioFileBytes = maxFileReadBytes // 10 MiB — same cap as other file-reading tools
 	if info.Size() > maxAudioFileBytes {
+		f.Close()
 		return jsonResult(transcribeResult{
 			Error: fmt.Sprintf("audio file too large (%d bytes, max %d)", info.Size(), maxAudioFileBytes),
 		})
 	}
 
-	// Convert to WAV if needed (whisper.cpp doesn't support OGG Opus natively).
-	// Provider mode skips all local whisper handling entirely.
+	// Provider mode reads directly from O_NOFOLLOW inside transcribeProvider.
 	source := "transcribe:" + args.Path
 	if t.speech != nil {
+		f.Close()
 		return t.transcribeProvider(args, source)
 	}
-	wavPath := convertToWAV(t.toolCtx(), args.Path)
+
+	// Stage verified bytes from the O_NOFOLLOW descriptor into a private temp
+	// file so ffmpeg and whisper cannot be redirected via a symlink swap after
+	// f.Close().
+	ext := filepath.Ext(args.Path)
+	if len(ext) > 12 || strings.ContainsAny(ext, `/\:*?"<>|`) {
+		ext = ""
+	}
+	stagedFile, err := os.CreateTemp("", "odek-transcribe-in-*"+ext)
+	if err != nil {
+		f.Close()
+		return jsonResult(transcribeResult{Error: fmt.Sprintf("cannot stage audio file: %v", err)})
+	}
+	stagedPath := stagedFile.Name()
+	defer os.Remove(stagedPath)
+	written, copyErr := io.Copy(stagedFile, io.LimitReader(f, maxAudioFileBytes+1))
+	f.Close()
+	closeErr := stagedFile.Close()
+	if copyErr != nil || closeErr != nil {
+		if copyErr == nil {
+			copyErr = closeErr
+		}
+		return jsonResult(transcribeResult{Error: fmt.Sprintf("cannot stage audio file %q: %v", args.Path, copyErr)})
+	}
+	if written > maxAudioFileBytes {
+		return jsonResult(transcribeResult{
+			Error: fmt.Sprintf("audio file too large (exceeds max %d bytes)", maxAudioFileBytes),
+		})
+	}
+
+	// Convert to WAV if needed (whisper.cpp doesn't support OGG Opus natively).
+	wavPath := convertToWAV(t.toolCtx(), stagedPath)
 	cleanup := func() {
-		if wavPath != args.Path {
+		if wavPath != stagedPath {
 			os.Remove(wavPath)
 		}
 	}

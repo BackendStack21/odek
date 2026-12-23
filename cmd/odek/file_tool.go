@@ -827,10 +827,14 @@ func (t *searchFilesTool) Call(argsJSON string) (string, error) {
 		args.Path = confined
 	}
 
-	// Security: check search path
-	risk := classifyResolvedPath(args.Path)
+	// Security: resolve directory symlinks — including a symlinked root
+	// directory itself (`./link -> ~/.ssh`) — before classifying and prompting
+	// so the approval card shows the real target, while keeping args.Path
+	// intact so matches are reported under the requested root.
+	classifyTarget := resolveWalkRoot(args.Path)
+	risk := danger.ClassifyPath(classifyTarget)
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "search_files", Resource: args.Path, Risk: risk,
+		Name: "search_files", Resource: classifyTarget, Risk: risk,
 	}, nil); err != nil {
 		return jsonError(err.Error())
 	}
@@ -1283,6 +1287,17 @@ func (t *patchTool) Call(argsJSON string) (string, error) {
 		modified = strings.Replace(original, args.OldString, args.NewString, 1)
 	}
 
+	// Re-check lifecycle hooks against the full resulting file content: a
+	// patch that edits an existing hook's command body or splits a hook key
+	// across edits may not match on args.NewString alone.
+	if escalated, isHook := danger.LifecycleContentClass(args.Path, modified, risk); isHook && danger.Rank(escalated) > danger.Rank(risk) {
+		if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
+			Name: "patch", Resource: args.Path, Risk: escalated,
+		}, t.trustedClasses); err != nil {
+			return jsonError(err.Error())
+		}
+	}
+
 	diff := patchUnifiedDiff(args.Path, original, modified)
 
 	// When sandbox mode is active, route the write through the container so a
@@ -1502,6 +1517,22 @@ func (r *countingReader) Read(p []byte) (int, error) {
 // O_NOFOLLOW, preserving the existing policy of rejecting symlink final
 // components. If the directory part does not exist, the original path is
 // returned (the open will fail with a not-found error).
+// resolveWalkRoot resolves a directory-walker root path for security
+// classification and prompting. Unlike resolveReadPath (which intentionally
+// leaves the final component unresolved for O_NOFOLLOW file readers), walkers
+// follow a symlinked root directory, so if the resolved leaf is itself a
+// symlink to a directory, return its real target.
+func resolveWalkRoot(path string) string {
+	resolved, err := resolveReadPath(path)
+	if err != nil {
+		return path
+	}
+	if target, ok := fileToolSymlinkDirRoot(resolved); ok {
+		return target
+	}
+	return resolved
+}
+
 func resolveReadPath(path string) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("path is empty")
@@ -1882,16 +1913,37 @@ func (t *globTool) Call(argsJSON string) (result string, err error) {
 		args.Path = confined
 	}
 
-	// Security: classify search root path after resolving directory
-	// symlinks so a workspace link into ~/.ssh is not auto-allowed.
-	risk := classifyResolvedPath(args.Path)
+	// Security: resolve directory symlinks — including a symlinked root
+	// directory itself (`./link -> ~/.ssh`) — before classifying and prompting.
+	classifyTarget := resolveWalkRoot(args.Path)
+	risk := danger.ClassifyPath(classifyTarget)
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "glob", Resource: args.Path, Risk: risk,
+		Name: "glob", Resource: classifyTarget, Risk: risk,
 	}, nil); err != nil {
 		return jsonError(err.Error())
 	}
 
-	paths, err := confinedGlobSkip(args.Path, args.Pattern, args.Limit, true, telegramMediaSkipper(t.toolCtx()))
+	// Compose per-entry non-interactive risk filtering into confinedGlobSkip so
+	// sensitive files under broad roots (e.g. $HOME/.env, ~/.bashrc, *.pem) are
+	// excluded BEFORE args.Limit truncation, without triggering interactive
+	// prompt storms or re-prompting inside an already-approved sensitive root.
+	otherChatMedia := telegramMediaSkipper(t.toolCtx())
+	entrySkip := func(p string) bool {
+		if otherChatMedia != nil && otherChatMedia(p) {
+			return true
+		}
+		entryRisk := classifyResolvedPath(p)
+		action := t.dangerousConfig.ActionFor(entryRisk)
+		if action == danger.Deny {
+			return true
+		}
+		if danger.Rank(entryRisk) > danger.Rank(risk) && action != danger.Allow {
+			return true
+		}
+		return false
+	}
+
+	paths, err := confinedGlobSkip(args.Path, args.Pattern, args.Limit, true, entrySkip)
 	if err != nil {
 		return jsonError(fmt.Sprintf("invalid glob %q: %v", args.Pattern, err))
 	}

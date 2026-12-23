@@ -1198,11 +1198,7 @@ func serveIterationProgress(sendFn func(any) error, info loop.IterationInfo) {
 }
 
 func newServeAgent(resolved config.ResolvedConfig, system string, runKey string, sendFn func(v any) error, deltas *wsDeltaCounters, principalClarify bool, subagentOwner func() string) (*odek.Agent, *bgRuntime, func() error, func(), func() error, guard.Guard, *wsApprover, error) {
-	sm := skills.NewSkillManagerWithEmbedding(
-		expandHome("~/.odek/skills"),
-		"./.odek/skills",
-		resolved.Skills.Embedding,
-	)
+	sm := newSkillManagerFromResolved(resolved)
 
 	// Create WebSocket approver for dangerous operations approval
 	approver := newWSApprover(sendFn)
@@ -2330,8 +2326,9 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 		promptCancel()
 	}
 
-	// WebSocket disconnected — extract episode if enough turns
-	endWSSessionMemoryFn(agent.Memory(), currentSession)
+	// WebSocket disconnected — hand off any unsaved taint spans and run
+	// end-of-session memory extraction only if this connection ran a turn.
+	leaveSession("")
 }
 
 // leaveSessionTaint hands the untrusted-span record a connection's engine
@@ -2500,6 +2497,7 @@ func handlePrompt(
 			diagnostics.Emit(events.Event{Type: "panic_recovered", SessionID: sid, TurnID: turnID, Data: map[string]any{"component": "serve", "operation": "turn", "error_class": "panic"}})
 			if sess != nil {
 				collectDecisions()
+				markRunTaint(agent, sess)
 				sess.Messages = append(sess.Messages, session.Message{Role: "assistant", Name: session.TurnAbortNoteName, TurnID: turnID, Content: "[Turn aborted: internal error. Completed checkpoints were preserved.]"})
 				_ = store.SaveNoIndex(sess)
 				result = sess
@@ -4062,6 +4060,17 @@ func handleSessionByID(store *session.Store, trustedProxies []string, wsToken st
 					http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 					return
 				}
+				// Legacy tokenless session presented with a stale/wrong token:
+				// mint and persist a token now so bootstrap always yields a
+				// usable X-Session-Token header (never bootstrapped:true with no token).
+				if sess.AuthToken == "" {
+					if minted, mintedOK := validateSessionToken(store, sess, ""); mintedOK && minted != "" {
+						sess.AuthToken = minted
+					} else {
+						http.Error(w, "failed to mint session token", http.StatusInternalServerError)
+						return
+					}
+				}
 				// Export and plan views are explicit operator-initiated
 				// downloads that authenticate with the instance token header
 				// in the browser; they stay reachable on the bootstrap path.
@@ -4077,9 +4086,7 @@ func handleSessionByID(store *session.Store, trustedProxies []string, wsToken st
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if sess.AuthToken != "" {
-					w.Header().Set("X-Session-Token", sess.AuthToken)
-				}
+				w.Header().Set("X-Session-Token", sess.AuthToken)
 				writeAPIJSON(w, http.StatusOK, map[string]any{"session_id": sess.ID, "bootstrapped": true})
 				return
 			}
@@ -4187,22 +4194,19 @@ func clientIP(r *http.Request, trustedProxies []string) string {
 		host = r.RemoteAddr
 	}
 	if isTrustedProxy(host, trustedProxies) {
-		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-			// Key on the LAST entry: with a trusted proxy in the path, the
-			// right-most entry is the one the trusted proxy appended, while
-			// the left-most is client-supplied and spoofable — rotating it
-			// would rotate rate-limit buckets and grow the limiter map.
-			// The value must parse as an IP: an unparseable header would
-			// become an attacker-rotated limiter bucket key ("a", "b", …),
-			// defeating every per-IP rate limit behind the proxy.
-			// XFF presence wins: never fall back to X-Real-Ip when XFF is
-			// set, or a malformed XFF plus attacker-chosen X-Real-Ip reopens
-			// valid-IP bucket rotation.
+		if fwds := r.Header.Values("X-Forwarded-For"); len(fwds) > 0 {
+			// Key on the LAST entry across all X-Forwarded-For header lines:
+			// with a trusted proxy in the path, the right-most entry of the
+			// final header is the one the trusted proxy appended, while
+			// earlier headers/entries are client-supplied and spoofable.
+			// XFF presence wins even if the first header is empty: never fall
+			// back to X-Real-Ip when any XFF header is present.
+			joined := strings.Join(fwds, ",")
 			var candidate string
-			if i := strings.LastIndex(fwd, ","); i >= 0 {
-				candidate = strings.TrimSpace(fwd[i+1:])
+			if i := strings.LastIndex(joined, ","); i >= 0 {
+				candidate = strings.TrimSpace(joined[i+1:])
 			} else {
-				candidate = strings.TrimSpace(fwd)
+				candidate = strings.TrimSpace(joined)
 			}
 			if net.ParseIP(candidate) != nil {
 				return candidate

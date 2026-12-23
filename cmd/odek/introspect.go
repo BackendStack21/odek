@@ -272,6 +272,13 @@ func redactCredentialArgs(args []string) []string {
 				continue
 			}
 		}
+		if eq := strings.IndexByte(a, '='); eq > 0 && envFlag(a[:eq]) {
+			rest := a[eq+1:]
+			if eq2 := strings.IndexByte(rest, '='); eq2 > 0 {
+				out[i] = a[:eq+1+eq2+1] + redactedArgPlaceholder
+				continue
+			}
+		}
 		if eq := strings.IndexByte(a, '='); eq > 0 && isCredentialArgFlag(a[:eq]) {
 			out[i] = a[:eq+1] + redactedArgPlaceholder
 			continue

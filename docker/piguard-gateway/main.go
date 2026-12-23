@@ -68,6 +68,10 @@ func daemonLine(body []byte) ([]byte, error) {
 	if err := json.Unmarshal(trimmed, &probe); err == nil {
 		for _, key := range []string{"text", "long", "texts"} {
 			if _, ok := probe[key]; ok {
+				var compact bytes.Buffer
+				if err := json.Compact(&compact, trimmed); err == nil {
+					return compact.Bytes(), nil
+				}
 				return trimmed, nil
 			}
 		}
@@ -122,5 +126,13 @@ func main() {
 	mux.HandleFunc("/raw", g.handleDetect)
 
 	log.Printf("piguard-gateway: listening on %s, daemon socket %s", *addr, *socket)
-	log.Fatal(http.ListenAndServe(*addr, mux))
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      65 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	log.Fatal(srv.ListenAndServe())
 }

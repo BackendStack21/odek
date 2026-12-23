@@ -305,9 +305,10 @@ func handleBrowserUpload(store *session.Store, model, workspace string) http.Han
 		ref := artifact.Ref{Schema: artifact.SchemaArtifactRef, ID: id, URI: artifact.FileURI(full), MediaType: media, SHA256: hex.EncodeToString(digest[:]), SizeBytes: &size}
 		if item, e := browserArtifacts.capture(sess.ID, ref, []string{filepath.Dir(full)}); e == nil {
 			browserArtifacts.Lock()
-			saved := browserArtifacts.entries[item.ID]
-			saved.Name = name
-			browserArtifacts.entries[item.ID] = saved
+			if saved, ok := browserArtifacts.entries[item.ID]; ok {
+				saved.Name = name
+				browserArtifacts.entries[item.ID] = saved
+			}
 			browserArtifacts.Unlock()
 		}
 		writeAPIJSON(w, 201, map[string]any{"upload_id": id, "session_id": sess.ID, "auth_token": sess.AuthToken, "name": name, "media_type": media, "size_bytes": len(data)})

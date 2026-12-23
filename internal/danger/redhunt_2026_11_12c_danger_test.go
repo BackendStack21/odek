@@ -128,7 +128,7 @@ func TestRED_OptionEnvReachesOnlyItsReaders(t *testing.T) {
 		`export MAVEN_OPTS=-javaagent:/tmp/x.jar; mvnw -v`:                        SystemWrite,
 		`GRADLE_OPTS=-javaagent:/tmp/x.jar gradle --version`:                      SystemWrite,
 		`export JAVA_OPTS="$JAVA_OPTS -Xmx1g"; gradle --version`:                  SystemWrite,
-		`f() { tar xf x.tar; }; TAR_OPTIONS=--to-command=sh f`:                    SystemWrite,
+		`f() { tar xf x.tar; }; TAR_OPTIONS=--to-command=sh f`:                    CodeExecution,
 		`export TAR_OPTIONS=-v; eval 'TAR_OPTIONS=--to-command=sh'; tar xf x.tar`: SystemWrite,
 	} {
 		if got := Classify(cmd); Rank(got) < Rank(want) {

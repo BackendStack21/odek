@@ -11,6 +11,7 @@ package danger
 import (
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -41,7 +42,7 @@ func denylistMatch(cmd string, denylist []string) bool {
 	if len(entries) == 0 {
 		return false
 	}
-	return denyScan(cmd, &denyCtx{entries: entries, seen: map[string]int{}}, 0)
+	return denyScan(cmd, &denyCtx{entries: entries, seen: map[string]int{}, walkBudget: 8*len(cmd) + 2048}, 0)
 }
 
 // denyCtx carries the compiled entries and the set of command lines and
@@ -65,6 +66,9 @@ type denyCtx struct {
 	// O(n) memo key.
 	stageEntries int
 	stageScans   int
+	// walkBudget bounds total AST walk steps across loops and function calls so
+	// nested for-loops or DAG function fan-out cannot trigger exponential work.
+	walkBudget int
 }
 
 // firstVisit records key at depth and reports whether it must be scanned: it
@@ -87,14 +91,21 @@ func (dc *denyCtx) settle(key string, mark int) {
 }
 
 func denyScan(cmd string, dc *denyCtx, depth int) bool {
-	return denyScanVars(cmd, dc, depth, nil)
+	if denyScanVars(cmd, dc, depth, nil, nil, false) {
+		return true
+	}
+	if hasPositionalParamRef(cmd) {
+		return denyScanVars(cmd, dc, depth, nil, nil, true)
+	}
+	return false
 }
 
 // denyScanVars is denyScan with the shell variables earlier commands of the
 // enclosing line assigned a statically known value, so `g=git; $g push` and
-// `c=push; git $c` are matched as the commands they run. A variable whose
-// value is built at run time is not known and its references stay opaque.
-func denyScanVars(cmd string, dc *denyCtx, depth int, inherited map[string]string) bool {
+// `c=push; git $c` are matched as the commands they run. It also tracks
+// aliases, command-table bindings (`hash -p`, `BASH_CMDS`), function
+// definitions/calls, `set --` positional parameters, and static `for` loops.
+func denyScanVars(cmd string, dc *denyCtx, depth int, inherited map[string]string, aliasSkip []string, keepPos bool) bool {
 	if depth > maxSubstDepth {
 		dc.cuts++
 		return false
@@ -103,44 +114,254 @@ func denyScanVars(cmd string, dc *denyCtx, depth int, inherited map[string]strin
 	for k, v := range inherited {
 		vars[k] = v
 	}
-	scanKey := "scan\x00" + cmd + "\x00" + denyVarsKey(inherited)
+	posTag := "0"
+	if keepPos {
+		posTag = "1"
+	}
+	scanKey := "scan\x00" + posTag + "\x00" + cmd + "\x00" + denyVarsKey(inherited) + "\x00" + strings.Join(aliasSkip, ",")
 	scan, mark := dc.firstVisit(scanKey, depth)
 	if !scan {
 		return false
 	}
 	defer dc.settle(scanKey, mark)
-	main, subs := normalize(cmd)
+	main, subs := normalizeOpts(cmd, keepPos)
 	unquoted := unquotedVariableRefs(main)
 	tokens, ops, _ := tokenizeMarked(main)
-	for _, segment := range splitSegments(markLiteralOperators(tokens, ops)) {
-		stages := splitPipes(segment)
-		var earlier [][]string
-		for i, stage := range stages {
-			expanded := denyExpand(stage, vars, unquoted)
-			if denyStage(expanded, dc, depth) {
-				return true
-			}
-			// A default expansion is resolved above; its literal spelling is
-			// still a command position of its own.
-			if stageHasParameterBrace(stage) && denyStage(stage, dc, depth) {
-				return true
-			}
-			// A shell fed by a static echo/printf runs that text as a script.
-			if i > 0 && denyStaticPipeFeed(earlier, expanded, dc, depth) {
-				return true
-			}
-			// An argv composer appends a static producer's output to its command.
-			if denyArgvComposerFeed(earlier, expanded, dc, depth) {
-				return true
-			}
-			earlier = append(earlier, expanded)
+	aliases := newAliasTable()
+	funcs := make(map[string]*shNode)
+	funcRunning := make(map[string]bool)
+
+	checkStage := func(stage []string, earlier [][]string) ([]string, bool) {
+		expanded := denyExpand(stage, vars, unquoted)
+		if denyStage(expanded, dc, depth) {
+			return expanded, true
 		}
-		if len(stages) == 1 {
-			denyAssign(stages[0], vars)
+		if stageHasParameterBrace(stage) && denyStage(stage, dc, depth) {
+			return expanded, true
 		}
+		if len(earlier) > 0 && denyStaticPipeFeed(earlier, expanded, dc, depth) {
+			return expanded, true
+		}
+		if denyArgvComposerFeed(earlier, expanded, dc, depth) {
+			return expanded, true
+		}
+		// Alias and command-table (`hash -p`, `BASH_CMDS`) expansions.
+		if exps, _ := aliases.expansions(expanded, aliasSkip); len(exps) > 0 {
+			for _, exp := range exps {
+				nextSkip := append(append([]string(nil), aliasSkip...), exp.names...)
+				if denyScanVars(exp.text, dc, depth+1, vars, nextSkip, keepPos) {
+					return expanded, true
+				}
+			}
+		}
+		// Record alias, hash, and BASH_CMDS bindings for subsequent stages.
+		inner, _ := unwrapWrappers(expanded)
+		aliases.bindBashCmds(expanded, inner)
+		if len(inner) > 0 {
+			switch commandName(inner[0]) {
+			case "alias":
+				aliases.define(inner[1:])
+			case "hash":
+				aliases.bindHash(inner[1:])
+			case "set":
+				if pos, ok := setPositionalOperands(inner[1:]); ok {
+					for k := 1; k <= 9; k++ {
+						delete(vars, strconv.Itoa(k))
+					}
+					for k := 1; k <= 9 && k <= len(pos); k++ {
+						vars[strconv.Itoa(k)] = pos[k-1]
+					}
+					vars["@"] = strings.Join(pos, "\x00")
+					vars["*"] = strings.Join(pos, " ")
+				}
+			}
+		}
+		return expanded, false
 	}
-	// Commands inside loops, conditionals, case arms, groups and function
-	// bodies are command positions of their own.
+
+	cloneVars := func(src map[string]string) map[string]string {
+		dst := make(map[string]string, len(src))
+		for k, v := range src {
+			dst[k] = v
+		}
+		return dst
+	}
+
+	var walkList func(shList) bool
+	var walkNode func(*shNode) bool
+	walkNode = func(n *shNode) bool {
+		if n == nil {
+			return false
+		}
+		if dc.walkBudget--; dc.walkBudget < 0 {
+			dc.cuts++
+			return false
+		}
+		switch n.kind {
+		case nodeFunc:
+			if n.name != "" && n.fn != nil {
+				funcs[n.name] = n.fn
+			}
+			// Definition-time scan runs on a cloned environment so an uncalled
+			// function body cannot clobber live variables in the outer scope.
+			saved := vars
+			vars = cloneVars(saved)
+			hit := walkNode(n.fn)
+			vars = saved
+			return hit
+		case nodeSubshell:
+			saved := vars
+			vars = cloneVars(saved)
+			hit := walkList(n.body)
+			vars = saved
+			return hit
+		case nodeGroup, nodeCoproc:
+			return walkList(n.body)
+		case nodeWhile:
+			saved := vars
+			vars = cloneVars(saved)
+			hit := walkList(n.cond) || walkList(n.body)
+			vars = saved
+			return hit
+		case nodeIf:
+			saved := vars
+			for _, arm := range n.arms {
+				vars = cloneVars(saved)
+				if walkList(arm.cond) || walkList(arm.body) {
+					vars = saved
+					return true
+				}
+			}
+			if n.els != nil {
+				vars = cloneVars(saved)
+				if walkList(*n.els) {
+					vars = saved
+					return true
+				}
+			}
+			vars = saved
+		case nodeCase:
+			saved := vars
+			for _, arm := range n.arms {
+				vars = cloneVars(saved)
+				if walkList(arm.body) {
+					vars = saved
+					return true
+				}
+			}
+			vars = saved
+		case nodeFor:
+			if n.name != "" && n.hasIn && len(n.words) > 0 {
+				limit := len(n.words)
+				if limit > 64 {
+					limit = 64
+				}
+				old, hadOld := vars[n.name]
+				for _, w := range n.words[:limit] {
+					if dc.walkBudget < 0 {
+						break
+					}
+					expW := denyExpand([]string{w}, vars, unquoted)
+					if len(expW) > 0 {
+						vars[n.name] = expW[0]
+					}
+					if walkList(n.body) {
+						return true
+					}
+				}
+				if hadOld {
+					vars[n.name] = old
+				} else {
+					delete(vars, n.name)
+				}
+				return false
+			}
+			return walkList(n.body)
+		}
+		return false
+	}
+
+	walkList = func(list shList) bool {
+		for _, item := range list.items {
+			if dc.walkBudget--; dc.walkBudget < 0 {
+				dc.cuts++
+				return false
+			}
+			var earlier [][]string
+			for _, st := range item.stages {
+				if st.comp != nil {
+					if walkNode(st.comp) {
+						return true
+					}
+					earlier = append(earlier, []string{"cat"})
+					continue
+				}
+				expanded, hit := checkStage(st.words, earlier)
+				if hit {
+					return true
+				}
+				if call := functionCallAt(expanded, funcs); call >= 0 {
+					fname := expanded[call]
+					if !funcRunning[fname] {
+						funcRunning[fname] = true
+						saved := cloneVars(vars)
+						// Apply leading inline assignments and positional args.
+						inlineNames := assignedNames(expanded[:call])
+						denyAssign(expanded[:call], vars)
+						args := redirectFreeArguments(expanded[call+1:])
+						for k := 1; k <= 9; k++ {
+							delete(vars, strconv.Itoa(k))
+						}
+						for k := 1; k <= 9 && k <= len(args); k++ {
+							vars[strconv.Itoa(k)] = args[k-1]
+						}
+						vars["@"] = strings.Join(args, "\x00")
+						vars["*"] = strings.Join(args, " ")
+						hitFn := walkNode(funcs[fname])
+						// Restore only positional parameters and inline-assigned
+						// names; non-local globals assigned by the function persist.
+						for k := 1; k <= 9; k++ {
+							key := strconv.Itoa(k)
+							if v, ok := saved[key]; ok {
+								vars[key] = v
+							} else {
+								delete(vars, key)
+							}
+						}
+						for _, key := range []string{"@", "*"} {
+							if v, ok := saved[key]; ok {
+								vars[key] = v
+							} else {
+								delete(vars, key)
+							}
+						}
+						for _, name := range inlineNames {
+							if v, ok := saved[name]; ok {
+								vars[name] = v
+							} else {
+								delete(vars, name)
+							}
+						}
+						funcRunning[fname] = false
+						if hitFn {
+							return true
+						}
+					}
+				}
+				earlier = append(earlier, expanded)
+			}
+			if len(item.stages) == 1 && item.stages[0].comp == nil {
+				denyAssign(item.stages[0].words, vars)
+			}
+		}
+		return false
+	}
+
+	prog := parseShell(tokens, ops)
+	if walkList(prog.list) {
+		return true
+	}
+	// Fallback flat scan in case compound parsing was partial/malformed.
 	for _, stage := range commandStages(tokens, ops) {
 		if denyStage(denyExpand(stage, vars, unquoted), dc, depth) {
 			return true
@@ -150,7 +371,7 @@ func denyScanVars(cmd string, dc *denyCtx, depth int, inherited map[string]strin
 		}
 	}
 	for _, sub := range subs {
-		if denyScanVars(sub, dc, depth+1, vars) {
+		if denyScanVars(sub, dc, depth+1, vars, nil, keepPos) {
 			return true
 		}
 	}
@@ -189,6 +410,22 @@ func denyExpand(stage []string, vars map[string]string, unquoted map[string]bool
 		if strings.IndexByte(tok, '$') < 0 || isAssignment(tok) {
 			out = append(out, tok)
 			continue
+		}
+		if tok == "$@" || tok == "${@}" {
+			if raw, ok := vars["@"]; ok {
+				if raw != "" {
+					out = append(out, strings.Split(raw, "\x00")...)
+				}
+				continue
+			}
+		}
+		if tok == "$*" || tok == "${*}" {
+			if raw, ok := vars["*"]; ok {
+				if raw != "" {
+					out = append(out, strings.Fields(raw)...)
+				}
+				continue
+			}
 		}
 		if name, end := variableReference(tok, 0); name != "" && end == len(tok) && tok[0] == '$' {
 			if value, ok := vars[name]; ok && unquoted[name] && strings.ContainsAny(value, " \t\n") {

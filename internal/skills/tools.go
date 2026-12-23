@@ -41,6 +41,7 @@ const MaxSkillInjectionBytes = 16 * 1024
 type SkillManager struct {
 	UserDir       string
 	ProjectDir    string
+	ExtraDirs     []string
 	Result        *ScanResult
 	TrieIndex     *triggerIndex  // kept for backward compat (GetTrieIndex)
 	VectorMatcher *VectorMatcher // semantic vector matcher (go-vector RP)
@@ -173,14 +174,29 @@ func (sm *SkillManager) SetNotifier(n SkillNotifier) {
 	sm.Notifier = n
 }
 
+// SetExtraDirs sets additional operator-configured skill directories and
+// reloads the skill store if the list changed.
+func (sm *SkillManager) SetExtraDirs(dirs []string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	sm.ExtraDirs = append([]string(nil), dirs...)
+	sm.dirty = true
+	sm.reloadLocked()
+}
+
 // SetGuard installs a prompt-injection guard and its config. The guard is used
 // when skills are loaded (flagged auto-load skills are moved to lazy) and when
-// skills are saved or patched via the skill management tools.
+// skills are saved or patched via the skill management tools. Any skills
+// already loaded before SetGuard are re-scanned and trigger matchers rebuilt.
 func (sm *SkillManager) SetGuard(g guard.Guard, cfg guard.Config) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	sm.guard = g
 	sm.guardCfg = cfg
+	if sm.Result != nil {
+		sm.applyGuardToSkills()
+		sm.rebuildMatchersLocked()
+	}
 }
 
 // scanSkill checks a skill name, body and description for prompt-injection
@@ -321,17 +337,16 @@ func (sm *SkillManager) Reload() {
 
 // reloadLocked rescans without acquiring the lock. Caller must hold sm.mu.
 func (sm *SkillManager) reloadLocked() {
-	var extraDirs []string
 	if sm.dirty {
 		// After explicit mutation (save/patch/delete), bypass the file cache
 		// to avoid stale results from sub-second mtime granularity.
-		sm.Result = ScanDirs(sm.ProjectDir, sm.UserDir, extraDirs)
+		sm.Result = ScanDirs(sm.ProjectDir, sm.UserDir, sm.ExtraDirs)
 		sm.fileTimes = make(fileCache)
 		sm.prevSkills = make(skillCache)
 		clearPersistentCache(sm.UserDir)
 		sm.dirty = false
 	} else {
-		sm.Result = scanDirsCached(sm.ProjectDir, sm.UserDir, extraDirs, sm.fileTimes, sm.prevSkills)
+		sm.Result = scanDirsCached(sm.ProjectDir, sm.UserDir, sm.ExtraDirs, sm.fileTimes, sm.prevSkills)
 	}
 
 	// Persist cache for next process invocation.
@@ -342,13 +357,12 @@ func (sm *SkillManager) reloadLocked() {
 	// Scan first so flagged auto-load skills are demoted before the
 	// trigger matchers are built.
 	sm.applyGuardToSkills()
+	sm.rebuildMatchersLocked()
+}
 
-	// Build trigger matchers from the lazy skills eligible for injection.
-	// NeedsReview skills stay in ScanResult.Lazy (metadata listing and
-	// promotion still show them) but are excluded here so a flagged or
-	// tainted skill cannot be trigger-injected into context until
-	// explicitly promoted — skill_load likewise refuses to serve their
-	// bodies on demand.
+// rebuildMatchersLocked builds the lazy trigger matchers from skills eligible
+// for injection (excluding NeedsReview skills). Caller must hold sm.mu.
+func (sm *SkillManager) rebuildMatchersLocked() {
 	matchable := make([]Skill, 0, len(sm.Result.Lazy))
 	for _, s := range sm.Result.Lazy {
 		if s.Provenance.NeedsReview {
@@ -605,16 +619,34 @@ func (t *SkillListTool) Call(args string) (string, error) {
 	b.WriteString("Available skills:\n\n")
 
 	for _, s := range skills {
-		if input.Filter != "" && !containsKeyword(s.Trigger.TopicKeywords, input.Filter) {
+		if input.Filter != "" {
+			// Do not let filter queries probe withheld metadata of unreviewed skills.
+			if s.Provenance.NeedsReview || !containsKeyword(s.Trigger.TopicKeywords, input.Filter) {
+				continue
+			}
+		}
+
+		if s.Provenance.NeedsReview {
+			name := s.Name
+			nameRedacted := s.NameFlagged || ValidateSkillName(s.Name) != nil
+			if nameRedacted {
+				name = "(flagged-name)"
+			} else {
+				name = danger.SanitizeInline(name)
+			}
+			fmt.Fprintf(&b, "  %-20s [%s]  (metadata withheld pending operator review)\n", name, s.Quality)
+			if nameRedacted && s.Source.Path != "" {
+				fmt.Fprintf(&b, "  %-20s  [needs review] body withheld until promoted (human runs: odek skill promote --path %s)\n", "", danger.SanitizeInline(s.Source.Path))
+			} else {
+				fmt.Fprintf(&b, "  %-20s  [needs review] body withheld until promoted (human runs: odek skill promote %s)\n", "", name)
+			}
+			b.WriteString("\n")
 			continue
 		}
 
 		fmt.Fprintf(&b, "  %-20s [%s]  %s\n", s.Name, s.Quality, s.Description)
 		if len(s.Trigger.TopicKeywords) > 0 {
 			fmt.Fprintf(&b, "  %-20s  triggers on: %s\n", "", strings.Join(s.Trigger.TopicKeywords, ", "))
-		}
-		if s.Provenance.NeedsReview {
-			fmt.Fprintf(&b, "  %-20s  [needs review] body withheld until promoted (human runs: odek skill promote %s)\n", "", s.Name)
 		}
 		b.WriteString("\n")
 	}

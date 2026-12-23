@@ -1062,15 +1062,15 @@ func startServeRun(
 	// are minted, but the minted token must be presented (strict).
 	if req.SessionID != "" && store != nil {
 		sess, err := store.Load(req.SessionID)
-		var nf *session.NotFoundError
 		switch {
 		case err == nil && sess != nil:
 			if !validateSessionTokenStrict(store, sess, req.AuthToken) {
 				return nil, errInvalidSessionToken
 			}
-		case errors.As(err, &nf):
-			// An unknown id is refused before any agent is built, through
-			// the same throttled path as a bad token (no existence oracle).
+		default:
+			// Any unknown, invalid, corrupt, or unreadable session id is
+			// refused before any agent/sandbox/MCP is built, through the same
+			// throttled path as a bad token (no existence or error oracle).
 			return nil, errSessionNotFound
 		}
 	}

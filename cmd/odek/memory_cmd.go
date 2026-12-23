@@ -631,6 +631,12 @@ func extendedMemoryCmd(dir string, args []string) error {
 		}
 		emLLM := extended.New(extDir, extended.ResolveLLM(cfg, llmClient, resolved.Thinking), cfg)
 		defer emLLM.Close()
+		if g, gerr := guard.New(&resolved.Guard); gerr != nil {
+			fmt.Fprintf(os.Stderr, "odek: warning: guard init failed (%v); falling back to local scan\n", gerr)
+		} else {
+			defer g.Close()
+			emLLM.SetGuard(g, resolved.Guard)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		merged, err := emLLM.ConsolidateAtoms(ctx)

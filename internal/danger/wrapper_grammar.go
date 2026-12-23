@@ -169,6 +169,9 @@ loop:
 		case t == "--":
 			i++
 			break loop
+		case name == "env" && t == "-":
+			// Legacy POSIX synonym for `env -i`.
+			i++
 		case strings.HasPrefix(t, "-") && t != "-":
 			opts, next := spec.option(tokens, i)
 			for _, o := range opts {

@@ -178,59 +178,111 @@ func markEmptyKillPatterns(cmd string) string {
 		return cmd
 	}
 	var out strings.Builder
-	var word strings.Builder // unquoted text of the current word
+	var word strings.Builder    // unquoted text of the current word
+	var rawWord strings.Builder // raw source bytes of the current word
 	inWord := false
+	onlyEmptyQuotes := true
 	killSeen := false
-	endWord := func() {
+	flushWord := func() {
+		if !inWord {
+			return
+		}
+		if killSeen && onlyEmptyQuotes && word.Len() == 0 {
+			out.WriteString(emptyArgPattern)
+		} else {
+			out.WriteString(rawWord.String())
+		}
 		switch name := commandName(word.String()); {
 		case name == "pkill", name == "killall", name == "pgrep",
 			recursiveSearchTools[name], recursiveGrepTools[name]:
 			killSeen = true
 		}
 		word.Reset()
+		rawWord.Reset()
 		inWord = false
+		onlyEmptyQuotes = true
 	}
 	for i := 0; i < len(cmd); i++ {
 		c := cmd[i]
 		switch {
 		case c == '\\' && i+1 < len(cmd):
-			out.WriteByte(c)
-			out.WriteByte(cmd[i+1])
+			rawWord.WriteByte(c)
+			rawWord.WriteByte(cmd[i+1])
 			word.WriteByte(cmd[i+1])
 			inWord = true
+			onlyEmptyQuotes = false
 			i++
-		case c == '\'' || c == '"':
-			j := strings.IndexByte(cmd[i+1:], c)
-			if j < 0 {
+		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
+			end := -1
+			for k := i + 2; k < len(cmd); k++ {
+				if cmd[k] == '\\' && k+1 < len(cmd) {
+					k++
+					continue
+				}
+				if cmd[k] == '\'' {
+					end = k
+					break
+				}
+			}
+			if end < 0 {
+				flushWord()
 				out.WriteString(cmd[i:])
 				return out.String()
 			}
-			end := i + 1 + j
-			if j == 0 && !inWord && killSeen && (end+1 >= len(cmd) || strings.IndexByte(" \t\n;|&()", cmd[end+1]) >= 0) {
-				out.WriteString(emptyArgPattern)
+			rawWord.WriteString(cmd[i : end+1])
+			if end > i+2 {
+				word.WriteString(cmd[i+2 : end])
+				onlyEmptyQuotes = false
+			}
+			inWord = true
+			i = end
+		case c == '\'' || c == '"':
+			end := -1
+			if c == '\'' {
+				if j := strings.IndexByte(cmd[i+1:], '\''); j >= 0 {
+					end = i + 1 + j
+				}
 			} else {
-				out.WriteString(cmd[i : end+1])
+				for k := i + 1; k < len(cmd); k++ {
+					if cmd[k] == '\\' && k+1 < len(cmd) {
+						k++
+						continue
+					}
+					if cmd[k] == '"' {
+						end = k
+						break
+					}
+				}
+			}
+			if end < 0 {
+				flushWord()
+				out.WriteString(cmd[i:])
+				return out.String()
+			}
+			rawWord.WriteString(cmd[i : end+1])
+			if end > i+1 {
 				word.WriteString(cmd[i+1 : end])
+				onlyEmptyQuotes = false
 			}
 			inWord = true
 			i = end
 		case c == ' ' || c == '\t':
-			if inWord {
-				endWord()
-			}
+			flushWord()
 			out.WriteByte(c)
-		case strings.IndexByte("\n;|&(", c) >= 0:
-			if inWord {
-				endWord()
+		case strings.IndexByte("\n;|&()", c) >= 0:
+			flushWord()
+			if c != ')' {
+				killSeen = false
 			}
-			killSeen = false
 			out.WriteByte(c)
 		default:
-			out.WriteByte(c)
+			rawWord.WriteByte(c)
 			word.WriteByte(c)
 			inWord = true
+			onlyEmptyQuotes = false
 		}
 	}
+	flushWord()
 	return out.String()
 }
 

@@ -215,12 +215,8 @@ func (sm *SessionManager) GetOrCreate(chatID int64) (*ChatSession, error) {
 	}
 
 	sm.Mu.Lock()
-	// Mark the chat archived: a still-running turn's SaveNoIndex must not
-	// resurrect the session under the old "tg-<chatID>" ID. GetOrCreate
-	// clears the marker when the chat establishes its next session.
-	if sm.archived != nil {
-		sm.archived[chatID] = true
-	}
+	// Clear any archived marker now that the chat has established a new session.
+	delete(sm.archived, chatID)
 	sm.Cache[chatID] = cs
 	sm.Mu.Unlock()
 

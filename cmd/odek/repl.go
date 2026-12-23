@@ -20,7 +20,6 @@ import (
 	"github.com/BackendStack21/odek/internal/memory"
 	"github.com/BackendStack21/odek/internal/render"
 	"github.com/BackendStack21/odek/internal/session"
-	"github.com/BackendStack21/odek/internal/skills"
 )
 
 // withSessionExecution holds the session execution lock for the duration
@@ -119,11 +118,7 @@ func replCmd(args []string) error {
 	}
 
 	// Build tools
-	sm := skills.NewSkillManagerWithEmbedding(
-		expandHome("~/.odek/skills"),
-		"./.odek/skills",
-		resolved.Skills.Embedding,
-	)
+	sm := newSkillManagerFromResolved(resolved)
 	tools := builtinTools(resolved.Dangerous, sm, nil, resolved.MaxConcurrency, resolved.APIKey, toolConfigFromResolved(resolved), nil)
 
 	// MCP server tools

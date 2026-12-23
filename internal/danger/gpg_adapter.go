@@ -89,7 +89,7 @@ func gpgRunsProgram(name string, tokens []string) bool {
 	for i, opt := range opts {
 		// gpg reads gpg.conf from its home directory, and that file can name
 		// a photo viewer: a home other than the default is the --options case.
-		if opt == "homedir" && !gpgDefaultHome(values[i]) {
+		if gpgOptionIs(opt, "homedir") && !gpgDefaultHome(values[i]) {
 			return true
 		}
 		for _, target := range gpgProgramOptions {

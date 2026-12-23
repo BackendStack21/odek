@@ -418,10 +418,7 @@ func (u *UserModel) Infer(ctx context.Context) error {
 		log.Printf("extended memory: user-state inference parse failed: %v", err)
 		return fmt.Errorf("user model: parse diff: %w", err)
 	}
-	if err := u.applyDiff(ctx, diff); err != nil {
-		return err
-	}
-	return u.Save()
+	return u.applyDiff(ctx, diff)
 }
 
 func (u *UserModel) applyDiff(ctx context.Context, diff userStateDiff) error {

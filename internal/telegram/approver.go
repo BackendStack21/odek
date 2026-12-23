@@ -61,11 +61,12 @@ type pendingRequest struct {
 //
 // Thread-safe: PromptCommand and HandleCallback are safe to call concurrently.
 type TelegramApprover struct {
-	bot      *Bot
-	pending  map[string]*pendingRequest // requestID -> pending request
-	mu       sync.Mutex
-	trusted  map[danger.RiskClass]bool
-	trustAll bool // when true, all PromptCommand calls auto-approve
+	bot         *Bot
+	pending     map[string]*pendingRequest // requestID -> pending request
+	mu          sync.Mutex
+	trusted     map[danger.RiskClass]bool
+	trustAll    bool                // when true, all PromptCommand calls auto-approve
+	batchGrants []danger.BatchGrant // scoped one-shot grants from an approved batch card
 	// batchElided records whether the batch card the user approved most
 	// recently was shortened. It is set when the approval arrives, from that
 	// card's own prompt, so another card built or denied meanwhile never
@@ -198,7 +199,26 @@ func allowTrustForClass(cls danger.RiskClass) bool {
 }
 
 func (a *TelegramApprover) PromptCommand(cls danger.RiskClass, cmd, description string) error {
-	return a.promptCommand(cls, cmd, description, false)
+	return a.promptCommandWithBatch(cls, cmd, description, false, nil)
+}
+
+// PromptBatch prompts for a batch card while checking and recording friction
+// across every underlying risk class represented on the card.
+func (a *TelegramApprover) PromptBatch(classes []danger.RiskClass, card string) error {
+	return a.promptCommandWithBatch(danger.ToolBatchClass, card, "", false, classes)
+}
+
+func (a *TelegramApprover) consumeBatchGrantLocked(cls danger.RiskClass, resource string) bool {
+	if !danger.TrustShortcutAllowed(cls) {
+		return false
+	}
+	for i, g := range a.batchGrants {
+		if g.Matches(cls, resource) {
+			a.batchGrants = append(a.batchGrants[:i], a.batchGrants[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // promptCommand is PromptCommand with an optional per-call mode: when
@@ -207,15 +227,42 @@ func (a *TelegramApprover) PromptCommand(cls danger.RiskClass, cmd, description 
 // operations never approves the call. Only the user's explicit blanket
 // trust-all still does.
 func (a *TelegramApprover) promptCommand(cls danger.RiskClass, cmd, description string, perCall bool) error {
+	return a.promptCommandWithBatch(cls, cmd, description, perCall, nil)
+}
+
+func (a *TelegramApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, description string, perCall bool, batchClasses []danger.RiskClass) error {
 	// Check session trust cache. Trust-all is gated by the same class rule
 	// as the per-class trust shortcut: destructive/blocked/unknown prompts
 	// always require an explicit user decision.
+	frictionCls := cls
+	friction := a.shouldFriction(cls)
+	for _, bc := range batchClasses {
+		if a.shouldFriction(bc) {
+			friction = true
+			frictionCls = bc
+			break
+		}
+	}
+	recordAll := func() {
+		a.recordApproval(cls)
+		seen := map[danger.RiskClass]bool{cls: true}
+		for _, bc := range batchClasses {
+			if !seen[bc] {
+				seen[bc] = true
+				a.recordApproval(bc)
+			}
+		}
+	}
 	a.mu.Lock()
 	if a.requireUser && a.userID == 0 {
 		a.mu.Unlock()
 		return fmt.Errorf("operation denied: approval unavailable on a system-initiated turn with no bound user: %s", danger.SanitizeInline(cmd))
 	}
-	if (!perCall && a.trusted[cls]) || (a.trustAll && danger.TrustShortcutAllowed(cls)) {
+	if !perCall && a.consumeBatchGrantLocked(cls, cmd) {
+		a.mu.Unlock()
+		return nil
+	}
+	if (!perCall && a.trusted[cls] && !friction) || (a.trustAll && danger.TrustShortcutAllowed(cls)) {
 		a.mu.Unlock()
 		return nil
 	}
@@ -229,12 +276,12 @@ func (a *TelegramApprover) promptCommand(cls danger.RiskClass, cmd, description 
 	// the Trust Session shortcut and surfacing a warning. This breaks the
 	// reflexive tap-through pattern that an injected batch of benign-looking
 	// operations is designed to exploit.
-	if a.shouldFriction(cls) {
+	if friction {
 		allowTrust = false
 		// The warning joins the description, which is shown through
 		// danger.SanitizeForDisplay: no emoji presentation selector
 		// (U+FE0F), which would show as \ufe0f.
-		warning := fmt.Sprintf("⚠ You have approved %d %s operations in the last %s. Trust Session is disabled for this request.", a.FrictionThreshold, cls, a.FrictionWindow)
+		warning := fmt.Sprintf("⚠ You have approved %d %s operations in the last %s. Trust Session is disabled for this request.", a.FrictionThreshold, frictionCls, a.FrictionWindow)
 		if description != "" {
 			description = warning + "\n" + description
 		} else {
@@ -318,12 +365,12 @@ func (a *TelegramApprover) promptCommand(cls danger.RiskClass, cmd, description 
 
 		switch action {
 		case "approve":
-			a.recordApproval(cls)
+			recordAll()
 			if cls == danger.ToolBatchClass {
-				// Trust-all follows the card the user approved: this one,
-				// whatever other card was built or answered meanwhile. It is
-				// recorded before PromptCommand returns, so the caller's
-				// SetTrustAll(true) sees it.
+				// Trust-all / batch grants follow the card the user approved:
+				// this one, whatever other card was built or answered meanwhile.
+				// Recorded before PromptCommand returns so SetBatchGrants /
+				// SetTrustAll sees it.
 				a.mu.Lock()
 				a.batchElided = elided
 				a.mu.Unlock()
@@ -333,6 +380,7 @@ func (a *TelegramApprover) promptCommand(cls danger.RiskClass, cmd, description 
 			if !allowTrust {
 				return fmt.Errorf("operation denied: trust-session not available for %s", cls)
 			}
+			recordAll()
 			a.mu.Lock()
 			a.trusted[cls] = true
 			a.mu.Unlock()
@@ -365,6 +413,12 @@ func (a *TelegramApprover) promptCommand(cls danger.RiskClass, cmd, description 
 
 // PromptOperation implements danger.Approver for tool operations.
 func (a *TelegramApprover) PromptOperation(op danger.ToolOperation) error {
+	a.mu.Lock()
+	if (!a.requireUser || a.userID != 0) && a.consumeBatchGrantLocked(op.Risk, op.Resource) {
+		a.mu.Unlock()
+		return nil
+	}
+	a.mu.Unlock()
 	desc := fmt.Sprintf("%s (%s)", op.Resource, op.Name)
 	return a.PromptCommand(op.Risk, desc, "")
 }
@@ -781,5 +835,19 @@ func (a *TelegramApprover) SetTrustAll(enabled bool) {
 		a.batchElided = false
 	}
 	a.trustAll = enabled && !a.batchElided
+	a.mu.Unlock()
+}
+
+// SetBatchGrants installs scoped one-shot grants for only the (Risk, Resource)
+// items explicitly displayed on an approved batch card. Refused while the
+// approved batch card was elided; passing nil clears grants and batchElided.
+func (a *TelegramApprover) SetBatchGrants(grants []danger.BatchGrant) {
+	a.mu.Lock()
+	if len(grants) == 0 {
+		a.batchGrants = nil
+		a.batchElided = false
+	} else if !a.batchElided {
+		a.batchGrants = append([]danger.BatchGrant(nil), grants...)
+	}
 	a.mu.Unlock()
 }

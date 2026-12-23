@@ -25,7 +25,6 @@ import (
 	"github.com/BackendStack21/odek/internal/render"
 	"github.com/BackendStack21/odek/internal/runtimelog"
 	"github.com/BackendStack21/odek/internal/session"
-	"github.com/BackendStack21/odek/internal/skills"
 )
 
 // ── Sub-agent System Prompt ─────────────────────────────────────────
@@ -1050,11 +1049,7 @@ func subagentCmd(args []string) error {
 	}
 
 	// Build tools
-	sm := skills.NewSkillManagerWithEmbedding(
-		expandHome("~/.odek/skills"),
-		"./.odek/skills",
-		resolved.Skills.Embedding,
-	)
+	sm := newSkillManagerFromResolved(resolved)
 	subTcfg := toolConfigFromResolved(resolved)
 	subTcfg.SelfTrust = effectiveTrustLevel
 	tools := builtinTools(resolved.Dangerous, sm, nil, resolved.MaxConcurrency, resolved.APIKey, subTcfg, nil)

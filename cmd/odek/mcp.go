@@ -7,7 +7,6 @@ import (
 
 	"github.com/BackendStack21/odek/internal/config"
 	"github.com/BackendStack21/odek/internal/mcp"
-	"github.com/BackendStack21/odek/internal/skills"
 )
 
 // ── MCP Command ────────────────────────────────────────────────────────
@@ -60,11 +59,7 @@ Flags:
 	sbCfg := sandboxConfigFromResolved(resolved)
 
 	// Build skills manager (for skill tools)
-	sm := skills.NewSkillManagerWithEmbedding(
-		expandHome("~/.odek/skills"),
-		"./.odek/skills",
-		resolved.Skills.Embedding,
-	)
+	sm := newSkillManagerFromResolved(resolved)
 
 	// Build tools
 	toolSet := builtinTools(resolved.Dangerous, sm, nil, resolved.MaxConcurrency, resolved.APIKey, toolConfigFromResolved(resolved), nil)

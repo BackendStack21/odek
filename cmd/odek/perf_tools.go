@@ -338,25 +338,33 @@ func (t *diffTool) Call(argsJSON string) (result string, err error) {
 
 	if args.PathA != "" && args.PathB != "" {
 		pathA, pathB = args.PathA, args.PathB
-		for _, p := range []string{args.PathA, args.PathB} {
-			if err := checkTelegramMediaRead(t.toolCtx(), p); err != nil {
+		resolvedA, err := resolveReadPath(args.PathA)
+		if err != nil {
+			resolvedA = args.PathA
+		}
+		resolvedB, err := resolveReadPath(args.PathB)
+		if err != nil {
+			resolvedB = args.PathB
+		}
+		for _, pair := range [][2]string{{args.PathA, resolvedA}, {args.PathB, resolvedB}} {
+			if err := checkTelegramMediaRead(t.toolCtx(), pair[0]); err != nil {
 				return jsonError(err.Error())
 			}
-			if err := confineIfRestricted(t.restrictToCWD, p); err != nil {
+			if err := confineIfRestricted(t.restrictToCWD, pair[0]); err != nil {
 				return jsonError(err.Error())
 			}
 			if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-				Name: "diff", Resource: p, Risk: classifyResolvedPath(p),
+				Name: "diff", Resource: pair[1], Risk: danger.ClassifyPath(pair[1]),
 			}, nil); err != nil {
 				return jsonError(err.Error())
 			}
 		}
-		data, err := readFileNoFollow(args.PathA)
+		data, err := readFileNoFollow(resolvedA)
 		if err != nil {
 			return jsonResult(diffResult{Error: err.Error(), PathA: pathA, PathB: pathB})
 		}
 		textA = string(data)
-		data, err = readFileNoFollow(args.PathB)
+		data, err = readFileNoFollow(resolvedB)
 		if err != nil {
 			return jsonResult(diffResult{Error: err.Error(), PathA: pathA, PathB: pathB})
 		}
@@ -375,12 +383,16 @@ func (t *diffTool) Call(argsJSON string) (result string, err error) {
 				PathA: pathA, PathB: pathB,
 			})
 		}
+		resolvedPath, err := resolveReadPath(args.Path)
+		if err != nil {
+			resolvedPath = args.Path
+		}
 		if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-			Name: "diff", Resource: args.Path, Risk: classifyResolvedPath(args.Path),
+			Name: "diff", Resource: resolvedPath, Risk: danger.ClassifyPath(resolvedPath),
 		}, nil); err != nil {
 			return jsonError(err.Error())
 		}
-		data, err := readFileNoFollow(args.Path)
+		data, err := readFileNoFollow(resolvedPath)
 		if err != nil {
 			return jsonResult(diffResult{Error: err.Error(), PathA: pathA, PathB: pathB})
 		}
@@ -606,13 +618,17 @@ func (t *jsonQueryTool) Call(argsJSON string) (result string, err error) {
 		return jsonError(err.Error())
 	}
 
+	resolvedPath, err := resolveReadPath(args.Path)
+	if err != nil {
+		resolvedPath = args.Path
+	}
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "json_query", Resource: args.Path, Risk: classifyResolvedPath(args.Path),
+		Name: "json_query", Resource: resolvedPath, Risk: danger.ClassifyPath(resolvedPath),
 	}, nil); err != nil {
 		return jsonError(err.Error())
 	}
 
-	f, err := os.OpenFile(args.Path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(resolvedPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return jsonResult(jsonQueryResult{Path: args.Path, Error: fmt.Sprintf("cannot open %q: %v", args.Path, err)})
 	}
@@ -892,8 +908,9 @@ func (t *treeTool) Call(argsJSON string) (result string, err error) {
 		return jsonError(err.Error())
 	}
 
+	classifyTarget := resolveWalkRoot(args.Path)
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "tree", Resource: args.Path, Risk: classifyResolvedPath(args.Path),
+		Name: "tree", Resource: classifyTarget, Risk: danger.ClassifyPath(classifyTarget),
 	}, nil); err != nil {
 		return jsonError(err.Error())
 	}
@@ -1134,13 +1151,17 @@ func (t *checksumTool) hashFile(arg checksumFileArg) (entry checksumEntry) {
 		algo = "sha256"
 	}
 
+	resolvedPath, err := resolveReadPath(arg.Path)
+	if err != nil {
+		resolvedPath = arg.Path
+	}
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "checksum", Resource: arg.Path, Risk: classifyResolvedPath(arg.Path),
+		Name: "checksum", Resource: resolvedPath, Risk: danger.ClassifyPath(resolvedPath),
 	}, nil); err != nil {
 		return checksumEntry{Path: arg.Path, Algorithm: algo, Error: err.Error()}
 	}
 
-	f, err := openRegularNoFollow(arg.Path)
+	f, err := openRegularNoFollow(resolvedPath)
 	if err != nil {
 		return checksumEntry{Path: arg.Path, Algorithm: algo, Error: fmt.Sprintf("cannot open %q: %v", arg.Path, err)}
 	}
@@ -1263,13 +1284,17 @@ func (t *headTailTool) readPreview(path string, n int, mode string) (result head
 	if err := confineIfRestricted(t.restrictToCWD, path); err != nil {
 		return headTailFileResult{Path: path, Error: err.Error()}
 	}
+	resolvedPath, err := resolveReadPath(path)
+	if err != nil {
+		resolvedPath = path
+	}
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "head_tail", Resource: path, Risk: classifyResolvedPath(path),
+		Name: "head_tail", Resource: resolvedPath, Risk: danger.ClassifyPath(resolvedPath),
 	}, nil); err != nil {
 		return headTailFileResult{Path: path, Error: err.Error()}
 	}
 
-	f, err := openRegularNoFollow(path)
+	f, err := openRegularNoFollow(resolvedPath)
 	if err != nil {
 		return headTailFileResult{Path: path, Error: fmt.Sprintf("cannot open %q: %v", path, err)}
 	}
@@ -1449,13 +1474,17 @@ func (t *base64Tool) Call(argsJSON string) (result string, err error) {
 	if err := confineIfRestricted(t.restrictToCWD, args.Path); err != nil {
 		return jsonError(err.Error())
 	}
+	resolvedPath, err := resolveReadPath(args.Path)
+	if err != nil {
+		resolvedPath = args.Path
+	}
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "base64", Resource: args.Path, Risk: classifyResolvedPath(args.Path),
+		Name: "base64", Resource: resolvedPath, Risk: danger.ClassifyPath(resolvedPath),
 	}, nil); err != nil {
 		return jsonError(err.Error())
 	}
 
-	data, err := readFileNoFollow(args.Path)
+	data, err := readFileNoFollow(resolvedPath)
 	if err != nil {
 		return jsonResult(base64Result{Error: fmt.Sprintf("cannot read %q: %v", args.Path, err)})
 	}

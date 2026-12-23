@@ -374,9 +374,11 @@ func (t *browserTool) doBack() (string, error) {
 		return jsonError("no previous page in history")
 	}
 
-	// Pop current, go to previous
+	// Pop current, go to previous (copy so t.state.current never aliases the
+	// backing array of t.state.history across concurrent tool calls).
 	t.state.history = t.state.history[:len(t.state.history)-1]
-	t.state.current = &t.state.history[len(t.state.history)-1]
+	snapCopy := t.state.history[len(t.state.history)-1]
+	t.state.current = &snapCopy
 
 	return jsonResult(browserResult{
 		Title:   t.state.current.Title,

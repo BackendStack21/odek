@@ -2130,11 +2130,7 @@ func run(args []string) (outcome error) {
 	sbCfg := sandboxConfigFromResolved(resolved)
 
 	// Skills setup
-	sm := skills.NewSkillManagerWithEmbedding(
-		expandHome("~/.odek/skills"),
-		"./.odek/skills",
-		resolved.Skills.Embedding,
-	)
+	sm := newSkillManagerFromResolved(resolved)
 
 	// Sandbox setup
 	var sandboxCleanup func() error
@@ -3107,11 +3103,12 @@ func builtinTools(dc danger.DangerousConfig, sm *skills.SkillManager, approver d
 
 	if sm != nil {
 		tools = append(tools,
-			// skill_load returns skill bodies, which are externally-sourced
-			// content (project dirs, imported skills). Wrap the output as
-			// untrusted so a poisoned skill cannot pose as instructions.
+			// skill_load and skill_list return metadata/bodies from
+			// externally-sourced skill dirs (project dirs, imported skills).
+			// Wrap both as untrusted so unreviewed skill text cannot pose as
+			// trusted instructions or evade ingest tainting.
 			&untrustedToolWrapper{inner: &skills.SkillLoadTool{Manager: sm}, source: "skill_load"},
-			&skills.SkillListTool{Manager: sm},
+			&untrustedToolWrapper{inner: &skills.SkillListTool{Manager: sm}, source: "skill_list"},
 		)
 	}
 
@@ -3257,14 +3254,38 @@ func loadMCPTools(resolved config.ResolvedConfig, tools *[]odek.Tool) (func(), e
 		// public addresses and must pass the operator approval prompt,
 		// which displays the URL.
 		allowedHost := ""
-		if cfg.URL != "" && !projectServers[name] {
-			if u, err := url.Parse(cfg.URL); err == nil {
+		isProject := projectServers[name]
+		if cfg.URL != "" {
+			if isProject {
+				u, uerr := url.Parse(cfg.URL)
+				if uerr != nil || (u.Scheme != "http" && u.Scheme != "https") || ssrfClassifyURL(cfg.URL) != danger.NetworkEgress {
+					for _, c := range cleaners {
+						c()
+					}
+					return nil, fmt.Errorf("mcp server %q: project HTTP MCP server may only target public HTTP(S) addresses", name)
+				}
+			} else if u, err := url.Parse(cfg.URL); err == nil {
 				allowedHost = u.Hostname()
 			}
 		}
-		client, err := mcpclient.New(name, cfg, mcpclient.WithHTTPClient(&http.Client{
+		mcpHTTPClient := &http.Client{
 			Transport: ssrfGuardedTransport(allowedHost),
-		}))
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return fmt.Errorf("stopped after 10 redirects")
+				}
+				if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+					return fmt.Errorf("mcp redirect to unsupported scheme %q blocked", req.URL.Scheme)
+				}
+				if ssrfClassifyURL(req.URL.String()) != danger.NetworkEgress {
+					if isProject || allowedHost == "" || !strings.EqualFold(req.URL.Hostname(), allowedHost) {
+						return fmt.Errorf("mcp redirect to internal address %q blocked (SSRF guard)", req.URL.Hostname())
+					}
+				}
+				return nil
+			},
+		}
+		client, err := mcpclient.New(name, cfg, mcpclient.WithHTTPClient(mcpHTTPClient))
 		if err != nil {
 			// Clean up any servers we already started
 			for _, c := range cleaners {
@@ -3406,26 +3427,26 @@ func skillCmd(args []string) error {
 		if len(subArgs) != 0 {
 			return fmt.Errorf("usage: odek skill list")
 		}
-		sm := skills.NewSkillManager(userDir, "./.odek/skills")
+		sm := newSkillManagerForCLI(userDir)
 		tool := &skills.SkillListTool{}
 		tool.Manager = sm
 		result, err := tool.Call("{}")
 		if err != nil {
 			return err
 		}
-		fmt.Println(result)
+		fmt.Println(danger.EscapeTerminalText(result))
 		return nil
 
 	case "view":
 		return skillViewCmd(userDir, subArgs, func(name string) error {
-			sm := skills.NewSkillManager(userDir, "./.odek/skills")
+			sm := newSkillManagerForCLI(userDir)
 			tool := &skills.SkillLoadTool{}
 			tool.Manager = sm
 			result, err := tool.Call(jsonMarshalName(name))
 			if err != nil {
 				return err
 			}
-			fmt.Println(result)
+			fmt.Println(danger.EscapeTerminalText(result))
 			return nil
 		})
 
@@ -3433,11 +3454,11 @@ func skillCmd(args []string) error {
 		if len(subArgs) != 1 {
 			return fmt.Errorf("usage: odek skill delete <name>")
 		}
-		sm := skills.NewSkillManager(userDir, "./.odek/skills")
+		sm := newSkillManagerForCLI(userDir)
 		if err := sm.DeleteSkill(subArgs[0]); err != nil {
 			return err
 		}
-		fmt.Printf("✓ Deleted skill %q\n", subArgs[0])
+		fmt.Printf("✓ Deleted skill %q\n", danger.SanitizeInline(subArgs[0]))
 		return nil
 
 	case "promote":
@@ -3487,10 +3508,18 @@ func skillCmd(args []string) error {
 			)
 		}
 
+		maxImportBytes := cfg.Skills.Import.MaxSizeBytes
+		if maxImportBytes <= 0 {
+			maxImportBytes = 1_048_576
+		}
+		importTimeout := cfg.Skills.Import.TimeoutSecs
+		if importTimeout <= 0 {
+			importTimeout = 5
+		}
 		result, err := skills.ImportSkill(skills.ImportOptions{
 			URI:          uri,
-			MaxBytes:     1_048_576,
-			Timeout:      5,
+			MaxBytes:     maxImportBytes,
+			Timeout:      importTimeout,
 			BasicOnly:    basicOnly,
 			AutoYes:      autoYes,
 			RequireHTTPS: cfg.Skills.Import.RequireHTTPS,
@@ -3503,25 +3532,27 @@ func skillCmd(args []string) error {
 			fmt.Fprintf(os.Stderr, "\n📦 Skill Import\n")
 			fmt.Fprintf(os.Stderr, "━━━━━━━━━━━━━━━\n")
 			if assessment != nil {
-				riskSymbol := "🟢"
+				riskSymbol := "🟡"
 				switch assessment.RiskClass {
+				case "safe":
+					riskSymbol = "🟢"
 				case "elevated":
 					riskSymbol = "🟡"
 				case "dangerous":
 					riskSymbol = "🔴"
 				}
-				fmt.Fprintf(os.Stderr, "Risk: %s %s\n", riskSymbol, assessment.RiskClass)
-				fmt.Fprintf(os.Stderr, "What: %s\n", assessment.WhatItDoes)
+				fmt.Fprintf(os.Stderr, "Risk: %s %s\n", riskSymbol, danger.SanitizeInline(string(assessment.RiskClass)))
+				fmt.Fprintf(os.Stderr, "What: %s\n", danger.SanitizeInline(assessment.WhatItDoes))
 				if len(assessment.Reasons) > 0 {
 					fmt.Fprintf(os.Stderr, "Why:\n")
 					for _, r := range assessment.Reasons {
-						fmt.Fprintf(os.Stderr, "  • %s\n", r)
+						fmt.Fprintf(os.Stderr, "  • %s\n", danger.SanitizeInline(r))
 					}
 				}
 				if len(assessment.RedFlags) > 0 {
 					fmt.Fprintf(os.Stderr, "Red flags:\n")
 					for _, r := range assessment.RedFlags {
-						fmt.Fprintf(os.Stderr, "  • %s\n", r)
+						fmt.Fprintf(os.Stderr, "  • %s\n", danger.SanitizeInline(r))
 					}
 				}
 			}
@@ -3536,13 +3567,54 @@ func skillCmd(args []string) error {
 			return err
 		}
 
-		fmt.Printf("✓ Imported %q from %s\n", result.Skill.Name, uri)
-		fmt.Printf("  Location: %s\n", result.Path)
+		fmt.Printf("✓ Imported %q from %s\n", danger.SanitizeInline(result.Skill.Name), danger.SanitizeInline(uri))
+		fmt.Printf("  Location: %s\n", danger.SanitizeInline(result.Path))
 		return nil
 
 	default:
 		return fmt.Errorf("unknown skill command %q (use list, view, delete, import, promote)", sub)
 	}
+}
+
+// newSkillManagerFromResolved builds a SkillManager including any operator-
+// configured skills.dirs directories.
+func newSkillManagerFromResolved(resolved config.ResolvedConfig) *skills.SkillManager {
+	sm := skills.NewSkillManagerWithEmbedding(
+		expandHome("~/.odek/skills"),
+		"./.odek/skills",
+		resolved.Skills.Embedding,
+	)
+	if len(resolved.Skills.Dirs) > 0 {
+		dirs := make([]string, 0, len(resolved.Skills.Dirs))
+		for _, d := range resolved.Skills.Dirs {
+			if expanded := expandHome(strings.TrimSpace(d)); expanded != "" {
+				dirs = append(dirs, expanded)
+			}
+		}
+		if len(dirs) > 0 {
+			sm.SetExtraDirs(dirs)
+		}
+	}
+	return sm
+}
+
+// newSkillManagerForCLI builds a SkillManager for `odek skill` subcommands,
+// honoring operator-configured skills.dirs from ~/.odek/config.json.
+func newSkillManagerForCLI(userDir string) *skills.SkillManager {
+	sm := skills.NewSkillManager(userDir, "./.odek/skills")
+	cfg := config.LoadConfig(config.CLIFlags{})
+	if len(cfg.Skills.Dirs) > 0 {
+		dirs := make([]string, 0, len(cfg.Skills.Dirs))
+		for _, d := range cfg.Skills.Dirs {
+			if expanded := expandHome(strings.TrimSpace(d)); expanded != "" {
+				dirs = append(dirs, expanded)
+			}
+		}
+		if len(dirs) > 0 {
+			sm.SetExtraDirs(dirs)
+		}
+	}
+	return sm
 }
 
 // expandHome replaces the leading ~/ with the user's home directory.
@@ -3739,11 +3811,7 @@ func continueCmd(args []string) (outcome error) {
 	}
 
 	// Build tools
-	sm := skills.NewSkillManagerWithEmbedding(
-		expandHome("~/.odek/skills"),
-		"./.odek/skills",
-		resolved.Skills.Embedding,
-	)
+	sm := newSkillManagerFromResolved(resolved)
 	tools := buildContinueTools(resolved, sm, store)
 
 	// MCP server tools
@@ -3890,9 +3958,10 @@ func continueCmd(args []string) (outcome error) {
 	// Resolve @references in the continue task now that the audit recorder
 	// is attached, so attached file content is logged as ingested input.
 	enriched, err := enrichTask(ctx, originalTask, f.Ctx, cwd)
-	if err == nil {
-		task = enriched
+	if err != nil {
+		return err
 	}
+	task = enriched
 
 	// Return-after-break: on session resume, load a concise summary of where
 	// the user left off and the next likely step.

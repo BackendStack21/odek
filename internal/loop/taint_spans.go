@@ -1593,13 +1593,12 @@ func (e *Engine) taintEscalationFor(ctx context.Context, store *taintSpanStore, 
 		// unresolved expansion voids the exemption outright, and both the
 		// raw and the normalised text are matched.
 		var normalised string
-		if egress {
-			// An over-long command classifies unknown, never plain egress,
-			// so ShellWords always succeeds here.
-			words, dynamic, _ := danger.ShellWords(p.Command)
-			for i, w := range words {
-				if dynamic[i] && taintURLPositionWord(w) {
-					egress = false
+		if words, dynamic, ok := danger.ShellWords(p.Command); ok {
+			if egress {
+				for i, w := range words {
+					if dynamic[i] && taintURLPositionWord(w) {
+						egress = false
+					}
 				}
 			}
 			normalised = strings.Join(words, " ")

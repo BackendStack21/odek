@@ -82,7 +82,11 @@ func shouldRunGuard(g Guard, cfg *Config) bool {
 // operators opt out of the semantic second opinion for specific surfaces without
 // losing the fast local defense.
 func ScanContentWithScope(ctx context.Context, content string, g Guard, cfg *Config, scope string) error {
-	if !IsEnabled(cfg.Scan, scope) {
+	var scanCfg *ScanConfig
+	if cfg != nil {
+		scanCfg = cfg.Scan
+	}
+	if !IsEnabled(scanCfg, scope) {
 		return ScanContent(ctx, content, nil, nil)
 	}
 	return ScanContent(ctx, content, g, cfg)

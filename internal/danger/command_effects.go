@@ -113,7 +113,7 @@ func adapterRunsCode(name string, tokens []string, repo *gitRepoCtx) bool {
 	if name == "curl" && (optionPresent(tokens, "-K", "--config") || curlSyntax.parse(tokens[1:]).has("--config")) {
 		return true
 	}
-	if name == "wget" && optionPresent(tokens, "--config", "-i", "--input-file") {
+	if name == "wget" && (optionPresent(tokens, "--config", "-i", "--input-file") || wgetSyntax.parse(tokens[1:]).has("--config", "-i", "--input-file")) {
 		return true
 	}
 	return false
@@ -951,50 +951,188 @@ func scriptInPlaceFiles(tokens []string) []string {
 	return operands
 }
 
-// The filename may follow the command letter without a space when it is
-// path-shaped (`w/tmp/x`, `w./out`), which GNU sed treats like `w /tmp/x`;
-// a plain word starting with r or w (README.md) is not a file command.
-var sedFileIOPattern = regexp.MustCompile(`(?:^|[;{}\n])\s*(?:[0-9$]+(?:,[0-9$]+)?\s*|/[^/]+/\s*)?([rwRW])(?:\s+([^;}\n]+)|([/.~][^;}\n]*))`)
-var sedSubstitutionPrefix = regexp.MustCompile(`^(?:[0-9$]+(?:,[0-9$]+)?\s*|/[^/]+/\s*)?s`)
+// sedSkipBracket advances past a sed regex bracket expression `[...]` starting
+// at s[j] == '[', respecting leading `^`/`]` and POSIX character classes
+// (`[:...:]`, `[=...=]`, `[. .]`) so a delimiter inside `[...]` is never
+// mistaken for the end of a regex address or `s///` pattern.
+func sedSkipBracket(s string, j int) int {
+	k := j + 1
+	if k < len(s) && s[k] == '^' {
+		k++
+	}
+	if k < len(s) && s[k] == ']' {
+		k++
+	}
+	for k < len(s) {
+		if s[k] == '[' && k+1 < len(s) && (s[k+1] == ':' || s[k+1] == '=' || s[k+1] == '.') {
+			closePair := string([]byte{s[k+1], ']'})
+			if end := strings.Index(s[k+2:], closePair); end >= 0 {
+				k = k + 2 + end + 2
+				continue
+			}
+		}
+		if s[k] == ']' {
+			return k + 1
+		}
+		k++
+	}
+	return j + 1
+}
 
-// Walk escaped delimiters rather than using the last slash: an s///w
-// destination may itself contain slashes, and grouped scripts may continue.
-func sedSubstitutionFlags(script string) []string {
-	var out []string
-	for _, part := range strings.FieldsFunc(script, func(r rune) bool { return r == '{' || r == '}' || r == ';' || r == '\n' }) {
-		part = strings.TrimSpace(part)
-		prefix := sedSubstitutionPrefix.FindString(part)
-		if prefix == "" || len(part) <= len(prefix) {
+type sedScriptScan struct {
+	subFlags     []string
+	hasFileIO    bool
+	writeTargets []string
+}
+
+// sedScanScript walks a sed script statement by statement, skipping GNU and
+// POSIX addresses (numeric, $, first~step, /re/I, \cREc, ranges with +N/~N,
+// and ! negation) and respecting s<delim>...<delim>...<delim> and y<delim>...
+// delimiter boundaries before splitting on `;`, `{`, `}`, or newlines.
+func sedScanScript(script string) sedScriptScan {
+	var res sedScriptScan
+	skipWS := func(i int) int {
+		for i < len(script) && (script[i] == ' ' || script[i] == '\t') {
+			i++
+		}
+		return i
+	}
+	for i := 0; i < len(script); {
+		i = skipWS(i)
+		if i >= len(script) {
+			break
+		}
+		if script[i] == ';' || script[i] == '{' || script[i] == '}' || script[i] == '\n' {
+			i++
 			continue
 		}
-		delim := part[len(prefix)]
-		separators := 0
-		for i := len(prefix) + 1; i < len(part); i++ {
-			if part[i] == '\\' {
+		if script[i] == '#' {
+			if nl := strings.IndexByte(script[i:], '\n'); nl >= 0 {
+				i += nl + 1
+			} else {
+				break
+			}
+			continue
+		}
+		// Optional address range [addr1[,addr2]][!...]
+		if end, ok := sedAddressEnd(script, i); ok {
+			i = skipWS(end)
+			if i < len(script) && script[i] == ',' {
+				i = skipWS(i + 1)
+				if i < len(script) && (script[i] == '+' || script[i] == '~') {
+					i++
+					for i < len(script) && script[i] >= '0' && script[i] <= '9' {
+						i++
+					}
+				} else if end2, ok := sedAddressEnd(script, i); ok {
+					i = end2
+				}
+				i = skipWS(i)
+			}
+		}
+		for i < len(script) && script[i] == '!' {
+			i = skipWS(i + 1)
+		}
+		if i >= len(script) {
+			break
+		}
+		cmd := script[i]
+		switch cmd {
+		case '{', '}', ';', '\n':
+			i++
+			continue
+		case 's', 'y':
+			if i+1 >= len(script) {
 				i++
 				continue
 			}
-			if part[i] == delim {
-				separators++
-				if separators == 2 {
-					out = append(out, part[i+1:])
-					break
+			delim := script[i+1]
+			if delim == '\n' || delim == '\\' {
+				i++
+				continue
+			}
+			j := i + 2
+			seps := 0
+			for j < len(script) {
+				if script[j] == '\\' && j+1 < len(script) {
+					j += 2
+					continue
 				}
+				if cmd == 's' && seps == 0 && script[j] == '[' {
+					j = sedSkipBracket(script, j)
+					continue
+				}
+				if script[j] == delim {
+					seps++
+					if seps == 2 {
+						j++
+						break
+					}
+				}
+				j++
+			}
+			if seps == 2 && cmd == 's' {
+				// Scan flags until `;`, `}`, `\n`, or end; a `w` flag consumes
+				// the rest of the line as its write filename.
+				flagStart := j
+				for j < len(script) && script[j] != ';' && script[j] != '}' && script[j] != '\n' {
+					if script[j] == 'w' {
+						for j < len(script) && script[j] != '\n' {
+							j++
+						}
+						break
+					}
+					j++
+				}
+				flags := script[flagStart:j]
+				res.subFlags = append(res.subFlags, flags)
+				if _, path, ok := strings.Cut(flags, "w"); ok {
+					res.hasFileIO = true
+					res.writeTargets = append(res.writeTargets, strings.TrimSpace(path))
+				}
+			}
+			i = j
+			continue
+		case 'r', 'R', 'w', 'W':
+			// File path follows whitespace or starts with a path character
+			// (`w/tmp/x`, `w./out`); plain words like `README.md` are not sed commands.
+			rest := script[i+1:]
+			endRel := strings.IndexAny(rest, ";}\n")
+			if endRel < 0 {
+				endRel = len(rest)
+			}
+			arg := rest[:endRel]
+			if len(arg) > 0 && (arg[0] == ' ' || arg[0] == '\t' || arg[0] == '/' || arg[0] == '.' || arg[0] == '~') {
+				trimmed := strings.TrimSpace(arg)
+				if trimmed != "" {
+					res.hasFileIO = true
+					if cmd == 'w' || cmd == 'W' {
+						res.writeTargets = append(res.writeTargets, trimmed)
+					} else {
+						res.writeTargets = append(res.writeTargets, dynamicSubstToken)
+					}
+				}
+			}
+			i += 1 + endRel
+			continue
+		default:
+			// Advance to the next statement boundary.
+			for i < len(script) && script[i] != ';' && script[i] != '{' && script[i] != '}' && script[i] != '\n' {
+				i++
 			}
 		}
 	}
-	return out
+	return res
+}
+
+func sedSubstitutionFlags(script string) []string {
+	return sedScanScript(script).subFlags
 }
 
 func sedHasFileIO(tokens []string) bool {
 	for _, tok := range sedScriptTexts(tokens) {
-		if sedFileIOPattern.MatchString(tok) {
+		if sedScanScript(tok).hasFileIO {
 			return true
-		}
-		for _, flags := range sedSubstitutionFlags(tok) {
-			if strings.Contains(flags, "w") {
-				return true
-			}
 		}
 	}
 	return false
@@ -1277,18 +1415,7 @@ func semanticWriteTargets(name string, tokens []string) []string {
 		}
 	case "sed":
 		for _, tok := range sedScriptTexts(tokens) {
-			for _, match := range sedFileIOPattern.FindAllStringSubmatch(tok, -1) {
-				if strings.EqualFold(match[1], "w") {
-					targets = append(targets, strings.TrimSpace(match[2]+match[3]))
-				} else {
-					targets = append(targets, dynamicSubstToken)
-				}
-			}
-			for _, suffix := range sedSubstitutionFlags(tok) {
-				if _, path, ok := strings.Cut(suffix, "w"); ok {
-					targets = append(targets, strings.TrimSpace(path))
-				}
-			}
+			targets = append(targets, sedScanScript(tok).writeTargets...)
 		}
 		if sedInPlace(tokens) {
 			targets = append(targets, sedInPlaceFiles(tokens)...)
@@ -1298,6 +1425,18 @@ func semanticWriteTargets(name string, tokens []string) []string {
 	case "tar":
 		// -f / --file names the archive; creating, appending or updating
 		// writes it (extracting and listing only read it).
+		// --one-top-level=DIR extracts archive contents into DIR.
+		for _, tok := range tokens[1:] {
+			if tok == "--" {
+				break
+			}
+			if name, val, ok := strings.Cut(tok, "="); ok && strings.HasPrefix(name, "--") {
+				opt := strings.TrimPrefix(name, "--")
+				if len(opt) >= 3 && strings.HasPrefix("one-top-level", opt) && val != "" {
+					targets = append(targets, val)
+				}
+			}
+		}
 		r := tarOptions.parse(tokens[1:])
 		if r.has("-c", "-r", "-u", "-A", "--create", "--append", "--update", "--catenate", "--concatenate") {
 			for _, o := range r.opts {

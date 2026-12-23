@@ -884,7 +884,7 @@ var (
 		"project_sandbox_approvals.json", "restart.json", "telegram.lock", "telegram.pid",
 		"schedule.pid", "schedule.log", "runtime.log",
 	}
-	odekProtectedDirs = []string{"skills", "sessions", "audit", "plans", "memory"}
+	odekProtectedDirs = []string{"skills", "sessions", "audit", "plans", "memory", "artifacts", "whisper", "minicpm-v"}
 	odekRotatedLogs   = []string{"runtime.log", "schedule.log"}
 )
 
@@ -1051,7 +1051,7 @@ func IsBlockedIP(ip net.IP) bool {
 		return true
 	}
 	if ip.IsLoopback() || ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsLinkLocalUnicast() || ip.IsMulticast() ||
 		ip.IsUnspecified() {
 		return true
 	}
@@ -1061,11 +1061,20 @@ func IsBlockedIP(ip net.IP) bool {
 		}
 	}
 	if v4 := ip.To4(); v4 != nil {
-		// 0.0.0.0/8 ("this network"): Linux routes 0.x.y.z to the local host.
-		return v4[0] == 0
+		// 0.0.0.0/8 ("this network") and 240.0.0.0/4 (reserved / broadcast).
+		return v4[0] == 0 || v4[0] >= 240
 	}
 	if len(ip) == net.IPv6len {
 		switch {
+		case ipBytesAllZero(ip[:12]):
+			// Deprecated IPv4-compatible IPv6 (::/96): refuse range.
+			return true
+		case ipBytesAllZero(ip[:8]) && ip[8] == 0xff && ip[9] == 0xff && ip[10] == 0x00 && ip[11] == 0x00:
+			// IPv4-translated (::ffff:0:0/96): inspect embedded IPv4 address.
+			return IsBlockedIP(net.IP(append([]byte(nil), ip[12:16]...)))
+		case ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x00 && ip[3] == 0x00:
+			// Teredo tunneling (2001:0000::/32) can encapsulate arbitrary IPv4.
+			return true
 		case ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b &&
 			ipBytesAllZero(ip[4:12]):
 			// NAT64 well-known prefix 64:ff9b::/96: the low 32 bits are an
@@ -3022,17 +3031,18 @@ func builtinEnvDump(tokens []string) bool {
 	if len(tokens) == 0 {
 		return false
 	}
+	args := redirectFreeArguments(tokens[1:])
 	switch commandName(tokens[0]) {
 	case "set":
-		if len(tokens) == 1 {
+		if len(args) == 0 {
 			return true
 		}
 		// `set -o` prints all options; `set -o errexit` sets one.
-		return len(tokens) == 2 && tokens[1] == "-o"
+		return len(args) == 1 && args[0] == "-o"
 	case "export", "declare", "typeset", "readonly":
 		sawFunc := false
 		flagOnly := true
-		for _, t := range tokens[1:] {
+		for _, t := range args {
 			if strings.HasPrefix(t, "-") {
 				if strings.ContainsAny(t, "fF") {
 					sawFunc = true
@@ -3139,14 +3149,18 @@ func isEnvironmentDump(tokens []string) bool {
 // shell behaviour that is well-defined and not affected by the surrounding
 // quoting style we already track.
 func normalize(cmd string) (string, []string) {
-	cmd = joinLineContinuations(cmd)
+	return normalizeOpts(cmd, false)
+}
+
+func normalizeOpts(cmd string, keepPositionals bool) (string, []string) {
 	cmd = consumeHeredocs(cmd)
+	cmd = joinLineContinuations(cmd)
 	cmd = stripComments(cmd)
 	cmd = markEmptyKillPatterns(cmd)
 	cmd = decodeANSIC(cmd)
 	cmd = expandIFS(cmd)
 	cmd = expandBraces(cmd)
-	cmd, subs := extractSubstitutions(cmd)
+	cmd, subs := extractSubstitutionsOpts(cmd, keepPositionals)
 	cmd = stripCommandWrappers(cmd)
 	cmd = collapseUnquotedBackslashes(cmd)
 	return cmd, subs
@@ -3171,8 +3185,12 @@ func expandIFS(cmd string) string {
 // inner and outer bodies. Backticks do not nest in POSIX shells, so we
 // just pair the next two unescaped backticks.
 func extractSubstitutions(cmd string) (string, []string) {
+	return extractSubstitutionsOpts(cmd, false)
+}
+
+func extractSubstitutionsOpts(cmd string, keepPositionals bool) (string, []string) {
 	budget := 8*len(cmd) + 4096
-	return extractSubstitutionsBounded(cmd, &budget, 0)
+	return extractSubstitutionsBounded(cmd, &budget, 0, keepPositionals)
 }
 
 // unanalysableSubstitution is the extra body recorded when substitution
@@ -3190,7 +3208,7 @@ const maxArithNesting = 8
 // costs its length and the scan then jumps past it, so well-formed input
 // stays linear; unterminated openers that re-scan the tail are what exhaust
 // the budget, and exhausting it records unanalysableSubstitution.
-func extractSubstitutionsBounded(cmd string, budget *int, arith int) (string, []string) {
+func extractSubstitutionsBounded(cmd string, budget *int, arith int, keepPositionals bool) (string, []string) {
 	var out strings.Builder
 	var subs []string
 	inDouble := false
@@ -3253,7 +3271,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int) (string, []
 		// line, so glued into a word (`/e${9}tc/shadow`) they vanish and the
 		// shell sees the plain path. A parameter that is a whole word of its
 		// own is left as the dynamic operand it is.
-		if cmd[i] == '$' {
+		if !keepPositionals && cmd[i] == '$' {
 			if n := emptyPositionalLen(cmd[i:]); n > 0 && (i > 0 && wordGlue(cmd[i-1]) || i+n < len(cmd) && wordGlue(cmd[i+n])) {
 				i += n
 				continue
@@ -3266,7 +3284,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int) (string, []
 				if arith >= maxArithNesting {
 					return out.String(), append(subs, unanalysableSubstitution)
 				}
-				_, nested := extractSubstitutionsBounded(strings.ReplaceAll(cmd[i+2:j], "'", ""), budget, arith+1)
+				_, nested := extractSubstitutionsBounded(strings.ReplaceAll(cmd[i+2:j], "'", ""), budget, arith+1, keepPositionals)
 				subs = append(subs, nested...)
 				out.WriteByte('0')
 				i = j + 1
@@ -3282,7 +3300,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int) (string, []
 		// the stream; only the extra bodies are recorded.
 		if cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '{' {
 			if body, ok := arithmeticParamBody(cmd, i, budget); ok {
-				_, nested := extractSubstitutionsBounded(body, budget, arith+1)
+				_, nested := extractSubstitutionsBounded(body, budget, arith+1, keepPositionals)
 				subs = append(subs, nested...)
 			} else if *budget < 0 {
 				return out.String(), append(subs, unanalysableSubstitution)
@@ -3291,27 +3309,11 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int) (string, []
 		// $(...) command substitution and <(...) / >(...) process
 		// substitution all run their body as a command. Treat them alike.
 		if i+1 < len(cmd) && (cmd[i] == '$' || cmd[i] == '<' || cmd[i] == '>') && cmd[i+1] == '(' {
-			depth := 1
-			j := i + 2
-			for j < len(cmd) && depth > 0 {
-				if *budget--; *budget < 0 {
-					return out.String(), append(subs, unanalysableSubstitution)
-				}
-				switch cmd[j] {
-				case '(':
-					depth++
-					j++
-				case ')':
-					depth--
-					if depth == 0 {
-						break
-					}
-					j++
-				default:
-					j++
-				}
+			j, ok := findMatchingParen(cmd, i+2, budget)
+			if *budget < 0 {
+				return out.String(), append(subs, unanalysableSubstitution)
 			}
-			if depth == 0 && j < len(cmd) {
+			if ok && j < len(cmd) {
 				body := cmd[i+2 : j]
 				if cmd[i] == '$' {
 					if inner, ok := arithmeticBody(body); ok && arith < maxArithNesting {
@@ -3319,7 +3321,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int) (string, []
 						// only a substitution nested in it can execute.
 						// Bash treats the body as double-quoted: a `'` is literal
 						// there and a substitution inside it still runs.
-						_, nested := extractSubstitutionsBounded(strings.ReplaceAll(inner, "'", ""), budget, arith+1)
+						_, nested := extractSubstitutionsBounded(strings.ReplaceAll(inner, "'", ""), budget, arith+1, keepPositionals)
 						subs = append(subs, nested...)
 						out.WriteByte('0')
 						i = j + 1
@@ -7018,9 +7020,9 @@ func awkRunsShellCode(tokens []string) bool {
 	r := awkOptions.parse(tokens[1:])
 	for _, o := range r.opts {
 		switch {
-		// A program loaded from file is uninspectable (-f/--file, and gawk's
-		// -E/--exec, which reads the program the same way).
-		case o.is("-f", "--file", "-E", "--exec"):
+		// A program or extension loaded from file is uninspectable (-f/--file,
+		// -E/--exec, -i/--include, and gawk's -l/--load).
+		case o.is("-f", "--file", "-E", "--exec", "-l", "--load", "-i", "--include"):
 			return true
 		// Inline program text reaches awk through -e/--source, fused into the
 		// option word or as the next word.
@@ -7175,8 +7177,13 @@ func sedAddressEnd(s string, i int) (int, bool) {
 			delim, j = s[i+1], i+2
 		}
 		for j < len(s) && s[j] != delim {
-			if s[j] == '\\' {
-				j++
+			if s[j] == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if s[j] == '[' {
+				j = sedSkipBracket(s, j)
+				continue
 			}
 			j++
 		}
@@ -7354,7 +7361,7 @@ func hasArgAfter(tokens []string, after, target string) bool {
 }
 
 func printenvDumpsAll(tokens []string) bool {
-	for _, tok := range tokens[1:] {
+	for _, tok := range redirectFreeArguments(tokens[1:]) {
 		if tok == "-0" || tok == "--null" || tok == "--help" || tok == "--version" {
 			continue
 		}

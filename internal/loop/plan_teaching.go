@@ -73,7 +73,7 @@ func verbFromArgs(argsJSON string) string {
 		return ""
 	}
 	switch probe.Verb {
-	case "create", "update", "complete", "revise", "get":
+	case "create", "update", "complete", "revise", "get", "check_replace":
 		return probe.Verb
 	default:
 		return "unknown"

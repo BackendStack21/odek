@@ -168,14 +168,19 @@ func TestRED_Skills_SidecarGuardConsultedPerReload(t *testing.T) {
 	cfg := guard.Config{Provider: guard.ProviderPiguard}
 	sm := NewSkillManager(dir, "")
 	sm.SetGuard(g, cfg)
-	sm.Reload()
-	first := calls
-	if first == 0 {
-		t.Fatal("sidecar guard was never consulted")
+	afterSetGuard := calls
+	if afterSetGuard == 0 {
+		t.Fatal("sidecar guard was not consulted when installed via SetGuard")
 	}
 	sm.Reload()
-	if calls != 2*first {
-		t.Fatalf("sidecar consulted %d times over two reloads, want %d (never memoized)", calls, 2*first)
+	firstReload := calls - afterSetGuard
+	if firstReload == 0 {
+		t.Fatal("sidecar guard was not consulted on first Reload")
+	}
+	sm.Reload()
+	secondReload := calls - afterSetGuard - firstReload
+	if secondReload != firstReload {
+		t.Fatalf("sidecar consulted %d times on second reload vs %d on first (never memoized)", secondReload, firstReload)
 	}
 }
 

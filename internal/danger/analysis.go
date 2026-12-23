@@ -115,6 +115,14 @@ func Analyze(cmd string) Analysis {
 		literal := analyzeWithStateWork(cmd, 0, nil, &analysisWork{literalDefaults: true})
 		result.merge(literal)
 	}
+	if hasPositionalParamRef(cmd) {
+		// Glued positional parameters (${1}, $1, $@, $*) are stripped in the
+		// primary pass for one-shot lines, but `set --` and function calls
+		// bind them. Judge the preserved form too and merge so neither path
+		// can hide an effect.
+		kept := analyzeWithStateWork(cmd, 0, nil, &analysisWork{keepPositionals: true})
+		result.merge(kept)
+	}
 	return result
 }
 
@@ -175,6 +183,9 @@ type analysisWork struct {
 	// literalDefaults keeps ${name:-word}-style expansions unresolved, which
 	// is how the literal spelling is judged alongside the resolved one.
 	literalDefaults bool
+	// keepPositionals preserves glued positional parameters ($1..$9, ${N},
+	// $@, $*) through normalization so `set --` and function calls bind them.
+	keepPositionals bool
 }
 
 // Bound static expansion independently of recursion: repeated assignments
@@ -208,10 +219,18 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 		result.add(Unknown)
 		return result
 	}
-	main, subs := normalize(cmd)
+	if strings.ContainsRune(cmd, 0) {
+		result.add(Unknown)
+	}
+	keepPos := sharedWork != nil && sharedWork.keepPositionals || (inherited != nil && inherited.work != nil && inherited.work.keepPositionals)
+	main, subs := normalizeOpts(cmd, keepPos)
+	if hasPromptExpansion(main) || (strings.Contains(cmd, "<<") && hasPromptExpansion(stripHeredocLineContinuations(cmd))) {
+		result.add(CodeExecution)
+	}
 	// Here-document bodies are consumed by normalize but still expand
-	// variables when their delimiter is unquoted, so the raw text is scanned too.
-	if referencesSensitiveEnv(main) || (strings.Contains(cmd, "<<") && referencesSensitiveEnv(cmd)) {
+	// variables when their delimiter is unquoted (after line continuations),
+	// so the raw and continuation-joined text is scanned too.
+	if referencesSensitiveEnv(main) || (strings.Contains(cmd, "<<") && (referencesSensitiveEnv(cmd) || referencesSensitiveEnv(stripHeredocLineContinuations(cmd)))) {
 		result.add(SystemWrite)
 	}
 	if hasBareCarriageReturn(main) {
@@ -445,13 +464,27 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 				// Assignments in front of a function call reach the commands
 				// it runs and, in POSIX mode, persist after it returns, like
 				// those in front of a special builtin.
-				state.noteOptionBindings(append(append([]string(nil), stage[:call]...), ":"), []string{":"})
+				prefix := stage[:call]
+				state.noteOptionBindings(append(append([]string(nil), prefix...), ":"), []string{":"})
+				beforeCall := state.snapshot()
+				var inlineAssigns []string
+				for _, tok := range prefix {
+					if isAssignment(tok) {
+						inlineAssigns = append(inlineAssigns, tok)
+					}
+				}
+				if len(inlineAssigns) > 0 {
+					state.assign(inlineAssigns)
+				}
 				args := redirectFreeArguments(stage[call+1:])
 				runFunction(stage[call], args, pipeCtx{piped: piped, upstream: upstream})
+				if len(inlineAssigns) > 0 {
+					state.restore(joinSnapshots(beforeCall, state.snapshot()))
+				}
 				for _, arg := range args {
 					result.add(classifyResourceToken(arg))
 				}
-				rewritten := append([]string(nil), stage[:call]...)
+				rewritten := append([]string(nil), prefix...)
 				rewritten = append(rewritten, ":")
 				stage = append(rewritten, stage[call+1:]...)
 				prepared[i] = stage
@@ -1429,6 +1462,15 @@ func (s *shellAnalysisState) rebind(name string, inner []string, bind bool) (nam
 			s.forget(strconv.Itoa(k))
 		}
 		s.argsKnown = false
+		if name == "set" && bind {
+			if pos, ok := setPositionalOperands(inner[1:]); ok {
+				s.args = pos
+				s.argsKnown = true
+				for k := 1; k <= 9 && k <= len(pos); k++ {
+					s.vars[strconv.Itoa(k)] = pos[k-1]
+				}
+			}
+		}
 	case "mapfile", "readarray":
 		s.forget("MAPFILE")
 		s.vars["MAPFILE"] = dynamicSubstToken
@@ -1728,44 +1770,137 @@ func wrapperDirectory(tokens []string, cwd string) (string, bool) {
 			i = step.next - 1
 			continue
 		}
-		for j := i + 1; j < len(tokens); j++ {
+		spec := wrapperSpecs["env"]
+		for j := i + 1; j < len(tokens); {
 			tok = tokens[j]
 			if tok == "--" {
 				i = j
 				break
 			}
-			if !strings.HasPrefix(tok, "-") && !isAssignment(tok) {
+			if tok == "-" || isAssignment(tok) {
+				// Bare `-` is a legacy synonym for `-i` in env.
+				j++
+				continue
+			}
+			if !strings.HasPrefix(tok, "-") {
 				i = j - 1
 				break
 			}
-			var path string
-			if tok == "-C" || tok == "--chdir" {
-				if j+1 >= len(tokens) {
+			opts, next := spec.option(tokens, j)
+			j = next
+			for _, o := range opts {
+				if !o.is("-C", "--chdir") {
+					continue
+				}
+				if !o.has {
 					return cwd, false
 				}
-				j++
-				path = tokens[j]
-			} else if strings.HasPrefix(tok, "--chdir=") {
-				path = strings.TrimPrefix(tok, "--chdir=")
-			} else if strings.HasPrefix(tok, "-C") {
-				path = tok[2:]
-			} else {
-				if hasAny([]string{"-u", "--unset", "-S", "--split-string"}, tok) && j+1 < len(tokens) {
-					j++
+				path := o.value
+				if strings.ContainsAny(path, "$*?[]") {
+					return cwd, false
 				}
-				continue
-			}
-			if strings.ContainsAny(path, "$*?[]") {
-				return cwd, false
-			}
-			cwd = resolveInDirectory(path, cwd)
-			st, err := os.Stat(cwd)
-			if err != nil || !st.IsDir() {
-				return cwd, false
+				cwd = resolveInDirectory(path, cwd)
+				st, err := os.Stat(cwd)
+				if err != nil || !st.IsDir() {
+					return cwd, false
+				}
 			}
 		}
 	}
 	return cwd, true
+}
+
+// hasPositionalParamRef reports whether cmd contains a positional-parameter
+// reference ($1..$9, ${N}, $@, $*, ${@}, ${*}).
+func hasPositionalParamRef(cmd string) bool {
+	for i := 0; i < len(cmd); i++ {
+		if cmd[i] == '$' && emptyPositionalLen(cmd[i:]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPromptExpansion reports whether cmd contains an unquoted or
+// double-quoted bash `${var@P}` prompt-string transformation, which expands
+// command substitutions and variables stored in var. Closing-brace matching
+// respects quotes and nested brackets so associative keys containing `}`
+// (e.g. `${a['}']@P}`) cannot terminate the scan early.
+func hasPromptExpansion(cmd string) bool {
+	if !strings.Contains(cmd, "@P}") {
+		return false
+	}
+	var lex shellLex
+	for i := 0; i < len(cmd); {
+		if !lex.single && cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '{' {
+			braceDepth := 1
+			inS, inD := false, false
+			k := i + 2
+			for k < len(cmd) && braceDepth > 0 {
+				ch := cmd[k]
+				if inS {
+					if ch == '\'' {
+						inS = false
+					}
+					k++
+					continue
+				}
+				if ch == '\\' && k+1 < len(cmd) {
+					k += 2
+					continue
+				}
+				if inD {
+					if ch == '"' {
+						inD = false
+					}
+					k++
+					continue
+				}
+				switch ch {
+				case '\'':
+					inS = true
+				case '"':
+					inD = true
+				case '{':
+					braceDepth++
+				case '}':
+					braceDepth--
+					if braceDepth == 0 {
+						if k >= i+4 && cmd[k-2:k] == "@P" {
+							return true
+						}
+					}
+				}
+				k++
+			}
+		}
+		i += lex.advance(cmd, i)
+	}
+	return false
+}
+
+// setPositionalOperands extracts the positional operands bound by `set`
+// (`set -- a b`, `set -e -- a b`, `set -eo pipefail -- a b`, `set - a b`).
+// Returns ok=false when `set` only toggles options without rebinding positional
+// parameters.
+func setPositionalOperands(args []string) ([]string, bool) {
+	args = redirectFreeArguments(args)
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if tok == "--" || tok == "-" {
+			return append([]string(nil), args[i+1:]...), true
+		}
+		if (strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "+")) && len(tok) >= 2 {
+			// `-o opt`, `+o opt`, and bundled clusters ending in `o` (`-eo pipefail`)
+			// consume the following argument as the option name.
+			if tok[len(tok)-1] == 'o' && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		return append([]string(nil), args[i:]...), true
+	}
+	return nil, false
 }
 
 var specialCommandNames = map[string]bool{

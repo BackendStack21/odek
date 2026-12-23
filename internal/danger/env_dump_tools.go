@@ -10,11 +10,11 @@ import (
 // jqEnvironmentRe matches jq's environment builtins (`env`, `$ENV`,
 // `$__prog_env`-style spellings and yq's `strenv`) in a filter program. A
 // field access such as `.env` or a quoted key is data and does not match.
-var jqEnvironmentRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.\-"'$])(?:\$ENV|\$__env|env|strenv)(?:[^A-Za-z0-9_\-]|$)`)
+var jqEnvironmentRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_."'$])(?:\$ENV|\$__env|env|strenv)(?:[^A-Za-z0-9_]|$)`)
 
 // yqEnvironmentRe matches yq's env(NAME) / strenv(NAME) operators and a
 // $ENV reference.
-var yqEnvironmentRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.\-"'$])(?:strenv|env)\s*\(|\$ENV\b`)
+var yqEnvironmentRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_."'$])(?:strenv|env)\s*\(|\$ENV\b`)
 
 // jqValueOptions take the next one (or two) words as values, not as the
 // program.
@@ -62,8 +62,17 @@ func jqNonFileOperands(name string, tokens []string) map[int]bool {
 			break
 		}
 		if n, ok := valueOpts[tok]; ok {
-			for k := 1; k <= n && i+k < len(tokens); k++ {
-				skip[i+k] = true
+			switch tok {
+			case "--rawfile", "--slurpfile", "--argfile":
+				// First argument is the jq variable name; second is a file
+				// jq opens and reads, so it must stay inspectable as a file operand.
+				if i+1 < len(tokens) {
+					skip[i+1] = true
+				}
+			default:
+				for k := 1; k <= n && i+k < len(tokens); k++ {
+					skip[i+k] = true
+				}
 			}
 			i += n
 			continue

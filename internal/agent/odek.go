@@ -1665,6 +1665,14 @@ func (a *toolAdapter) SetContext(ctx context.Context) {
 	}
 }
 
+// SetEventContext propagates the run's event context to tools that implement
+// event-context binding (e.g. delegate_tasks for child event correlation).
+func (a *toolAdapter) SetEventContext(c events.Context) {
+	if eb, ok := a.t.(interface{ SetEventContext(events.Context) }); ok {
+		eb.SetEventContext(c)
+	}
+}
+
 // ── Skill Event Adapters ──────────────────────────────────────────────
 
 // skillEventHandlerAdapter bridges Config.SkillEventHandler to skills.SkillNotifier.

@@ -122,6 +122,28 @@ func untrustedArgsNonInteractiveDenial(cmd string) error {
 	return fmt.Errorf("operation denied (non-interactive mode; an argument was derived from untrusted content): %s", SanitizeInline(cmd))
 }
 
+// BatchGrant represents one specific (Risk, Resource) pair explicitly rendered
+// on an approved batch card. Approvers implementing BatchGrantSetter consume a
+// matching grant once during Phase 2 execution instead of enabling blanket
+// trustAll across omitted siblings or runtime-discovered targets.
+type BatchGrant struct {
+	Risk     RiskClass
+	Resource string
+}
+
+// BatchGrantSetter is implemented by approvers that support scoped per-batch
+// grants in place of blanket SetTrustAll.
+type BatchGrantSetter interface {
+	SetBatchGrants(grants []BatchGrant)
+}
+
+// BatchFrictionTracker is implemented by approvers that evaluate and record
+// approval-fatigue friction across the underlying risk classes contained in a
+// batch card, preventing batching from resetting or splitting per-class counts.
+type BatchFrictionTracker interface {
+	PromptBatch(classes []RiskClass, card string) error
+}
+
 // TTYApprover implements Approver by reading from /dev/tty.
 // This is the default approver used in CLI mode (odek run, odek repl).
 // When /dev/tty is not available (piped stdin, CI), it falls back to
@@ -130,8 +152,9 @@ type TTYApprover struct {
 	DangerousConfig *DangerousConfig
 	TrustedClasses  map[RiskClass]bool
 	mu              sync.Mutex
-	TTYPath         string // overridden in tests
-	trustAll        bool   // when true, all PromptCommand calls auto-approve
+	TTYPath         string       // overridden in tests
+	trustAll        bool         // when true, all PromptCommand calls auto-approve
+	batchGrants     []BatchGrant // scoped one-shot grants from an approved batch card
 	// Ctx, when set, cancels a blocked TTY read (Ctrl-C / turn cancel).
 	// A nil Ctx waits indefinitely, matching the historical prompt.
 	Ctx context.Context
@@ -244,11 +267,58 @@ func (a *TTYApprover) SetTrustedClasses(m map[RiskClass]bool) {
 }
 
 // SetTrustAll enables or disables blanket trust for all risk classes.
-// When enabled, PromptCommand returns nil for every call (used by batch approval).
+// When enabled, PromptCommand returns nil for every call (used by legacy batch approval).
 func (a *TTYApprover) SetTrustAll(enabled bool) {
 	a.mu.Lock()
 	a.trustAll = enabled
 	a.mu.Unlock()
+}
+
+// SetBatchGrants installs scoped one-shot grants for only the (Risk, Resource)
+// items explicitly displayed on an approved batch card. Passing nil clears them.
+func (a *TTYApprover) SetBatchGrants(grants []BatchGrant) {
+	a.mu.Lock()
+	if len(grants) == 0 {
+		a.batchGrants = nil
+	} else {
+		a.batchGrants = append([]BatchGrant(nil), grants...)
+	}
+	a.mu.Unlock()
+}
+
+// Matches reports whether this scoped batch grant satisfies (cls, resource).
+func (g BatchGrant) Matches(cls RiskClass, resource string) bool {
+	if g.Risk != cls {
+		return false
+	}
+	if g.Resource == resource {
+		return true
+	}
+	// Provider egress check ("provider:<name>") for batched transcribe/vision.
+	return cls == NetworkEgress && g.Resource == "provider:*" && strings.HasPrefix(resource, "provider:")
+}
+
+// consumeBatchGrantLocked consumes one matching scoped batch grant if cls is
+// eligible for batch pass-through. Caller must hold a.mu.
+func (a *TTYApprover) consumeBatchGrantLocked(cls RiskClass, resource string) bool {
+	if !TrustShortcutAllowed(cls) {
+		return false
+	}
+	for i, g := range a.batchGrants {
+		if g.Matches(cls, resource) {
+			a.batchGrants = append(a.batchGrants[:i], a.batchGrants[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// PromptBatch prompts for a batch card while checking and recording friction
+// across all underlying risk classes represented in the batch.
+func (a *TTYApprover) PromptBatch(classes []RiskClass, card string) error {
+	ttyPromptMu.Lock()
+	defer ttyPromptMu.Unlock()
+	return a.promptLocked(ToolBatchClass, card, "", false, classes)
 }
 
 // PromptCommand never treats description as a tool name: for shell commands
@@ -267,18 +337,47 @@ func (a *TTYApprover) prompt(cls RiskClass, cmd, description string, readTool bo
 	// otherwise open /dev/tty independently and race for keystrokes.
 	ttyPromptMu.Lock()
 	defer ttyPromptMu.Unlock()
-	return a.promptLocked(cls, cmd, description, readTool)
+	return a.promptLocked(cls, cmd, description, readTool, nil)
 }
 
 // promptLocked is the inner prompt implementation. The caller must hold
 // ttyPromptMu. It may recurse for the "context" command or after telling
 // the user that trust-session is unavailable for a high-impact class.
-func (a *TTYApprover) promptLocked(cls RiskClass, cmd, description string, readTool bool) error {
-	// Check session trust cache. Trust shortcuts only ever cover classes
-	// TrustShortcutAllowed permits — Destructive, Persistence, UnreadExec,
-	// Blocked, Unknown and ToolBatch always prompt, even with trustAll set.
+func (a *TTYApprover) promptLocked(cls RiskClass, cmd, description string, readTool bool, batchClasses []RiskClass) error {
+	// Evaluate friction across cls and any underlying batch classes before
+	// checking session class-trust, so sustained reflex approvals engage
+	// friction even when a class was previously trusted or batched.
+	frictionCls := cls
+	friction := a.shouldFriction(cls)
+	for _, bc := range batchClasses {
+		if a.shouldFriction(bc) {
+			friction = true
+			frictionCls = bc
+			break
+		}
+	}
+	recordAll := func() {
+		a.recordApproval(cls)
+		seen := map[RiskClass]bool{cls: true}
+		for _, bc := range batchClasses {
+			if !seen[bc] {
+				seen[bc] = true
+				a.recordApproval(bc)
+			}
+		}
+	}
+
+	// Check scoped batch grants (explicitly approved on this iteration's batch
+	// card, which already satisfied friction) and session trust cache. Trust
+	// shortcuts only ever cover classes TrustShortcutAllowed permits —
+	// Destructive, Persistence, UnreadExec, Blocked, Unknown and ToolBatch
+	// always prompt, even with trustAll set.
 	a.mu.Lock()
-	trusted := a.TrustedClasses != nil && a.TrustedClasses[cls]
+	if a.consumeBatchGrantLocked(cls, cmd) {
+		a.mu.Unlock()
+		return nil
+	}
+	trusted := a.TrustedClasses != nil && a.TrustedClasses[cls] && !friction
 	trusted = (trusted || a.trustAll) && TrustShortcutAllowed(cls)
 	a.mu.Unlock()
 	if trusted {
@@ -316,7 +415,7 @@ func (a *TTYApprover) promptLocked(cls RiskClass, cmd, description string, readT
 		}
 		return fmt.Errorf("operation denied (test binary, no approval fixture): %s", SanitizeInline(cmd))
 	}
-	tty, err := os.OpenFile(a.TTYPath, os.O_RDWR, 0)
+	tty, err := os.OpenFile(effectiveTTY, os.O_RDWR, 0)
 	if err != nil {
 		// Non-interactive: use the configured fallback. An untrusted-args
 		// prompt has none: it exists to put a human in front of the call.
@@ -359,19 +458,11 @@ func (a *TTYApprover) promptLocked(cls RiskClass, cmd, description string, readT
 	// blanket-approve every later batch (see TrustShortcutAllowed).
 	allowTrust := TrustShortcutAllowed(cls)
 
-	// Approval-fatigue mitigation: if the user has already approved
-	// this class FrictionThreshold times in FrictionWindow, the next
-	// prompt requires the full word "approve" (no "a" shortcut) and we
-	// pause briefly before accepting input. This breaks reflex
-	// click-through, which is the primary failure mode under sustained
-	// LLM-driven approval pressure.
-	friction := a.shouldFriction(cls)
-
-	// Build the prompt
+	// Build the prompt (friction was evaluated before the session trust check above).
 	fmt.Fprint(os.Stderr, formatApprovalPrompt(cls, cmd, description))
 	if friction {
 		fmt.Fprintf(os.Stderr, "\n   ⚠️  You have approved %d %s operations in the last %s.\n",
-			a.recentApprovalCount(cls), cls, a.FrictionWindow)
+			a.recentApprovalCount(frictionCls), frictionCls, a.FrictionWindow)
 		fmt.Fprint(os.Stderr, "   Type 'approve' (full word) to proceed, anything else to deny: ")
 		if a.pauseFn != nil {
 			a.pauseFn(1500 * time.Millisecond)
@@ -411,7 +502,7 @@ func (a *TTYApprover) promptLocked(cls RiskClass, cmd, description string, readT
 			}
 			line2 = strings.TrimSpace(strings.ToLower(line2))
 			if line2 == "approve" {
-				a.recordApproval(cls)
+				recordAll()
 				return nil
 			}
 			return fmt.Errorf("operation denied by user (friction mode): %s", SanitizeInline(cmd))
@@ -420,16 +511,16 @@ func (a *TTYApprover) promptLocked(cls RiskClass, cmd, description string, readT
 
 	switch line {
 	case "a", "approve":
-		a.recordApproval(cls)
+		recordAll()
 		return nil
 	case "t", "trust":
 		if !allowTrust {
 			fmt.Fprintf(os.Stderr, "   trust-session not available for %s — type 'a' to approve once or 'd' to deny\n", cls)
-			return a.promptLocked(cls, cmd, description, readTool)
+			return a.promptLocked(cls, cmd, description, readTool, batchClasses)
 		}
 		// A trust grant is an approval: record it so rapid-fire grants
 		// engage the same approval-fatigue friction as plain approvals.
-		a.recordApproval(cls)
+		recordAll()
 		// Cache this risk class for the session
 		a.mu.Lock()
 		if a.TrustedClasses != nil {
@@ -448,7 +539,7 @@ func (a *TTYApprover) promptLocked(cls RiskClass, cmd, description string, readT
 		a.mu.Unlock()
 		fmt.Fprintf(tty, "  Trust this class: %v\n", trusted)
 		// Re-prompt
-		return a.promptLocked(cls, cmd, description, readTool)
+		return a.promptLocked(cls, cmd, description, readTool, batchClasses)
 	default:
 		return fmt.Errorf("operation denied by user: %s", SanitizeInline(cmd))
 	}

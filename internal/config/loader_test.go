@@ -306,7 +306,7 @@ func TestLoadConfig_ProjectOverridesGlobal(t *testing.T) {
 
 	if err := os.WriteFile(filepath.Join(dir, "odek.json"), []byte(`{
 		"model": "project-model",
-		"max_iterations": 50
+		"max_iterations": 20
 	}`), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -318,8 +318,8 @@ func TestLoadConfig_ProjectOverridesGlobal(t *testing.T) {
 	if cfg.BaseURL != "https://global.example.com/v1" {
 		t.Errorf("BaseURL = %q, want global value (not overridden by project)", cfg.BaseURL)
 	}
-	if cfg.MaxIter != 50 {
-		t.Errorf("MaxIter = %d, want 50 (project overrides global)", cfg.MaxIter)
+	if cfg.MaxIter != 20 {
+		t.Errorf("MaxIter = %d, want 20 (project may lower global max_iterations)", cfg.MaxIter)
 	}
 }
 

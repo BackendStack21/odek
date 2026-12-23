@@ -610,23 +610,34 @@ func (m *Manager) drain(ctx context.Context, targets map[*jobEntry]string) ([]Jo
 }
 
 // stopMany stops running jobs of sessionID matched by the entry filter.
+// All matched running jobs (including any already in their stop grace window)
+// are signaled first and then awaited concurrently under a shared deadline.
 func (m *Manager) stopMany(match func(*jobEntry) bool, sessionID string) []Job {
 	m.mu.Lock()
 	var targets []*jobEntry
 	for _, e := range m.sess[sessionID] {
-		if e.job.Status == StatusRunning && !e.stopping {
+		if e.job.Status == StatusRunning && match(e) {
 			targets = append(targets, e)
 		}
 	}
 	m.mu.Unlock()
-
+	if len(targets) == 0 {
+		return nil
+	}
+	for _, e := range targets {
+		m.forceStop(sessionID, e, StatusKilled)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), stopGrace+4*time.Second)
+	defer cancel()
 	var killed []Job
 	for _, e := range targets {
-		if match(e) {
-			if j, ok := m.Stop(sessionID, e.job.ID); ok {
-				killed = append(killed, j)
-			}
+		select {
+		case <-e.exited:
+		case <-ctx.Done():
 		}
+		m.mu.Lock()
+		killed = append(killed, e.job)
+		m.mu.Unlock()
 	}
 	return killed
 }
@@ -835,6 +846,7 @@ func (r *outputRing) appendLocked(p []byte) {
 }
 
 func (r *outputRing) Write(p []byte) (int, error) {
+	origLen := len(p)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(p) > maxRingBytes {
@@ -857,7 +869,7 @@ func (r *outputRing) Write(p []byte) (int, error) {
 		r.dropped += int64(cut)
 		r.buf = r.buf[cut:]
 	}
-	return len(p), nil
+	return origLen, nil
 }
 
 // size returns the logical output size: bytes dropped from the front of

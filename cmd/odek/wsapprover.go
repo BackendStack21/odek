@@ -94,6 +94,7 @@ type wsApprover struct {
 	mu             sync.Mutex
 	approveAll     map[danger.RiskClass]bool // trust-cached risk classes
 	trustAll       bool                      // when true, all PromptCommand calls auto-approve
+	batchGrants    []danger.BatchGrant       // scoped one-shot grants from an approved batch card
 
 	// cancel is closed by Cancel() to interrupt waiting PromptCommand calls.
 	// Cancel() closes the active channel and installs a fresh one, so a
@@ -192,6 +193,29 @@ func (a *wsApprover) shouldFriction(cls danger.RiskClass) (bool, int) {
 }
 
 func (a *wsApprover) PromptCommand(cls danger.RiskClass, cmd, description string) error {
+	return a.promptCommandWithBatch(cls, cmd, description, nil)
+}
+
+// PromptBatch prompts for a batch approval card while evaluating and recording
+// friction across every underlying risk class represented on the card.
+func (a *wsApprover) PromptBatch(classes []danger.RiskClass, card string) error {
+	return a.promptCommandWithBatch(danger.ToolBatchClass, card, "", classes)
+}
+
+func (a *wsApprover) consumeBatchGrantLocked(cls danger.RiskClass, resource string) bool {
+	if !danger.TrustShortcutAllowed(cls) {
+		return false
+	}
+	for i, g := range a.batchGrants {
+		if g.Matches(cls, resource) {
+			a.batchGrants = append(a.batchGrants[:i], a.batchGrants[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+func (a *wsApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, description string, batchClasses []danger.RiskClass) error {
 	// A closed approver belongs to a run that already ended: nobody can
 	// answer, so deny at once (even trusted classes) instead of waiting
 	// out the approval timeout on a request no client can see.
@@ -204,7 +228,26 @@ func (a *wsApprover) PromptCommand(cls danger.RiskClass, cmd, description string
 	// the map write below (or SetTrustAll) is a data race that can fatally
 	// crash serve with "concurrent map read and map write".
 	friction, approvalCount := a.shouldFriction(cls)
+	for _, bc := range batchClasses {
+		if bf, bcnt := a.shouldFriction(bc); bf && (!friction || bcnt > approvalCount) {
+			friction, approvalCount = true, bcnt
+		}
+	}
+	recordAll := func() {
+		a.recordApproval(cls)
+		seen := map[danger.RiskClass]bool{cls: true}
+		for _, bc := range batchClasses {
+			if !seen[bc] {
+				seen[bc] = true
+				a.recordApproval(bc)
+			}
+		}
+	}
 	a.mu.Lock()
+	if a.consumeBatchGrantLocked(cls, cmd) {
+		a.mu.Unlock()
+		return nil
+	}
 	// Trust-all honors the same class gate as the per-class trust shortcut:
 	// destructive/blocked/unknown prompts always need a real user decision,
 	// even after a blanket trust grant from an earlier benign batch.
@@ -305,7 +348,7 @@ func (a *wsApprover) PromptCommand(cls danger.RiskClass, cmd, description string
 		})
 		switch action {
 		case "approve":
-			a.recordApproval(cls)
+			recordAll()
 			return nil
 		case "trust":
 			if !allowTrust {
@@ -313,7 +356,7 @@ func (a *wsApprover) PromptCommand(cls danger.RiskClass, cmd, description string
 				// destructive/blocked prompt. Coerce to a one-shot
 				// approve so the single operation runs but no class-
 				// wide trust is cached.
-				a.recordApproval(cls)
+				recordAll()
 				return nil
 			}
 			a.mu.Lock()
@@ -322,7 +365,7 @@ func (a *wsApprover) PromptCommand(cls danger.RiskClass, cmd, description string
 			// Trust grants count toward approval friction, same as the TTY
 			// path — otherwise reflexive trust-tapping never trips the
 			// fatigue guard on the WebUI.
-			a.recordApproval(cls)
+			recordAll()
 			return nil
 		default:
 			return fmt.Errorf("operation denied by user: %s", danger.SanitizeInline(cmd))
@@ -591,6 +634,18 @@ func (a *wsApprover) Close() {
 func (a *wsApprover) SetTrustAll(enabled bool) {
 	a.mu.Lock()
 	a.trustAll = enabled
+	a.mu.Unlock()
+}
+
+// SetBatchGrants installs scoped one-shot grants for only the (Risk, Resource)
+// items explicitly displayed on an approved batch card. Passing nil clears them.
+func (a *wsApprover) SetBatchGrants(grants []danger.BatchGrant) {
+	a.mu.Lock()
+	if len(grants) == 0 {
+		a.batchGrants = nil
+	} else {
+		a.batchGrants = append([]danger.BatchGrant(nil), grants...)
+	}
 	a.mu.Unlock()
 }
 

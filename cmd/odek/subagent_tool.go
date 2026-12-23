@@ -625,6 +625,8 @@ func (t *delegateTasksTool) runTaskWithModel(taskIdx int, taskID, goal, taskCont
 	if t.apiKey != "" {
 		f, cleanup, err := writeKeyToUnlinkedFile(t.apiKey)
 		if err != nil {
+			_ = stdoutW.Close()
+			_ = stdout.Close()
 			return fmt.Sprintf(`{"error":"key handoff: %v"}`, err)
 		}
 		keyFile = f

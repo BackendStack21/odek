@@ -16,6 +16,7 @@ func envAssignmentCodeBodies(tokens []string) []string {
 			continue
 		}
 		key = strings.TrimSuffix(key, "+") // PROMPT_COMMAND+='; cmd' appends
+		key, _, _ = strings.Cut(key, "[")  // declare PROMPT_COMMAND[0]='...'
 		switch {
 		case key == "PROMPT_COMMAND":
 			bodies = append(bodies, value)

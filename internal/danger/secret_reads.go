@@ -402,8 +402,9 @@ func stageTouchesCredentialFile(stage, inner []string, display bool) bool {
 }
 
 // indirectSensitiveRef reports whether a token expands a variable indirectly
-// (`${!name}`) where name's statically known value is itself the name of a
-// secret-bearing variable, so `v=GITHUB_TOKEN; echo ${!v}` prints the token.
+// (`${!name}`) where name's value is unknown/dynamic or statically resolves to
+// a secret-bearing variable, so `v=GITHUB_TOKEN; echo ${!v}` or
+// `read k <<< AWS_SECRET_ACCESS_KEY; echo ${!k}` prints the token.
 func indirectSensitiveRef(tokens []string, vars map[string]string) bool {
 	for _, tok := range tokens {
 		for i := 0; i+3 < len(tok); i++ {
@@ -418,7 +419,26 @@ func indirectSensitiveRef(tokens []string, vars map[string]string) bool {
 			if name == "" {
 				continue
 			}
-			if value, ok := vars[name]; ok && sensitiveEnvName(strings.TrimSpace(value)) {
+			// Prefix listing (${!prefix*}, ${!prefix@}) and array key listing
+			// (${!arr[@]}, ${!arr[*]}) emit variable names or indices, not values.
+			// Indexed elements like ${!arr[0]} perform indirect expansion of an
+			// array slot whose value is not tracked as a scalar in vars, so fail
+			// closed to SystemWrite.
+			if j < len(tok) {
+				if tok[j] == '*' || tok[j] == '@' ||
+					strings.HasPrefix(tok[j:], "[@]") || strings.HasPrefix(tok[j:], "[*]") {
+					continue
+				}
+				if tok[j] == '[' {
+					return true
+				}
+			}
+			value, ok := vars[name]
+			if !ok {
+				return true
+			}
+			trimmed := strings.TrimSpace(value)
+			if trimmed == dynamicSubstToken || strings.ContainsAny(trimmed, "$`") || sensitiveEnvName(trimmed) {
 				return true
 			}
 		}

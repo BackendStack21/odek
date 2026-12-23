@@ -363,6 +363,12 @@ func heredocRecipientIsData(segment, line, rest string) bool {
 	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
 		rest = rest[:nl]
 	}
+	// If the operator line ends with a backslash continuation, a pipe or
+	// redirection may follow on the next line (e.g. `cat <<EOF \\\n| sh`):
+	// fail closed so the heredoc body remains classified.
+	if strings.HasSuffix(rest, "\\") {
+		return false
+	}
 	if strings.ContainsAny(rest, "|(`") || strings.Contains(rest, "$(") {
 		return false
 	}
@@ -398,7 +404,11 @@ func readHeredocBodies(cmd string, i int, pending []pendingHeredoc) ([]string, i
 			if line == h.delim {
 				found = true
 				if !h.quoted {
-					s, ok := heredocSubstitutionSpans(cmd[bodyStart:i])
+					// In POSIX/bash, backslash-newline line continuations are
+					// removed inside unquoted heredoc bodies before $(...) and
+					// variable expansions are recognised.
+					body := stripHeredocLineContinuations(cmd[bodyStart:i])
+					s, ok := heredocSubstitutionSpans(body)
 					if !ok {
 						return nil, 0, false
 					}
@@ -419,30 +429,328 @@ func readHeredocBodies(cmd string, i int, pending []pendingHeredoc) ([]string, i
 	return spans, i, true
 }
 
+// stripHeredocLineContinuations deletes unescaped `\<newline>` pairs from an
+// unquoted here-document body while preserving escaped backslashes (`\\`).
+func stripHeredocLineContinuations(body string) string {
+	if !strings.Contains(body, "\\\n") {
+		return body
+	}
+	var out strings.Builder
+	out.Grow(len(body))
+	for i := 0; i < len(body); {
+		if body[i] == '\\' && i+1 < len(body) {
+			if body[i+1] == '\n' {
+				i += 2
+				continue
+			}
+			out.WriteString(body[i : i+2])
+			i += 2
+			continue
+		}
+		out.WriteByte(body[i])
+		i++
+	}
+	return out.String()
+}
+
+const maxParenDepth = 64
+
+// findMatchingParen finds the index of the `)` closing a `$(`, `<(`, or `>(`
+// whose body begins at s[start:]. It tracks single quotes, ANSI-C $'...'
+// quotes, double quotes, backslash escapes, comments, backticks, nested
+// parentheses, and `case ... in pattern) ... ;; esac` arms so quoted, escaped,
+// or pattern-ending `)` characters never close the substitution early.
+func findMatchingParen(s string, start int, budget *int) (int, bool) {
+	return findMatchingParenRec(s, start, budget, 0)
+}
+
+func findMatchingParenRec(s string, start int, budget *int, recDepth int) (int, bool) {
+	if recDepth > maxParenDepth {
+		if budget != nil {
+			*budget = -1
+		}
+		return 0, false
+	}
+	const (
+		casePatternStart = iota // immediately after `in`, `;;`, `;&`, `;;&` (empty `esac` allowed)
+		casePatternCont         // inside a pattern list (after a token or `|`; `esac` is data)
+		caseBody                // after `)` (inside arm commands; `esac` closes case)
+	)
+	type caseState struct {
+		depth int
+		state int
+	}
+	depth := 1
+	inSingle := false
+	inANSI := false
+	inDouble := false
+	inBacktick := false
+	var cases []caseState
+	wordStart := -1
+	wordPos := true // true when the next word is at command/separator position
+	expectCaseIn := 0
+
+	flushWord := func(end int) {
+		if wordStart < 0 {
+			return
+		}
+		w := s[wordStart:end]
+		wordStart = -1
+		if expectCaseIn > 0 {
+			if w == "in" {
+				expectCaseIn--
+				cases = append(cases, caseState{depth: depth, state: casePatternStart})
+				wordPos = true
+			}
+			return
+		}
+		if len(cases) > 0 && cases[len(cases)-1].depth == depth {
+			st := cases[len(cases)-1].state
+			if w == "esac" && (st == casePatternStart || (st == caseBody && wordPos)) {
+				cases = cases[:len(cases)-1]
+				wordPos = false
+				return
+			}
+			if st == casePatternStart {
+				cases[len(cases)-1].state = casePatternCont
+				wordPos = false
+				return
+			}
+			if st == casePatternCont {
+				wordPos = false
+				return
+			}
+		}
+		if wordPos {
+			switch w {
+			case "case":
+				expectCaseIn++
+				wordPos = false
+				return
+			case "then", "do", "else", "elif", "!", "time", "coproc":
+				// Command-introducing keywords keep wordPos true so a
+				// following `case` is recognized.
+				wordPos = true
+				return
+			}
+		}
+		wordPos = false
+	}
+
+	markPatternToken := func() {
+		if len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state == casePatternStart {
+			cases[len(cases)-1].state = casePatternCont
+		}
+	}
+
+	j := start
+	for j < len(s) && depth > 0 {
+		if budget != nil {
+			*budget--
+			if *budget < 0 {
+				return 0, false
+			}
+		}
+		c := s[j]
+		if inSingle {
+			if inANSI && c == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if c == '\'' {
+				inSingle, inANSI = false, false
+			}
+			j++
+			continue
+		}
+		if inBacktick {
+			if c == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if c == '`' {
+				inBacktick = false
+			}
+			j++
+			continue
+		}
+		if inDouble {
+			if c == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+				j++
+				continue
+			}
+			if c == '$' && j+1 < len(s) && s[j+1] == '(' {
+				// Nested $(...) inside double quotes restarts quoting.
+				inner, ok := findMatchingParenRec(s, j+2, budget, recDepth+1)
+				if !ok {
+					return 0, false
+				}
+				j = inner + 1
+				continue
+			}
+			if c == '`' {
+				inBacktick = true
+			}
+			j++
+			continue
+		}
+
+		// Outside quotes.
+		if c == '\\' && j+1 < len(s) {
+			wordPos = false
+			wordStart = -1
+			markPatternToken()
+			j += 2
+			continue
+		}
+		if c == '#' && wordStart < 0 && (j == start || strings.IndexByte(" \t\n;&|({", s[j-1]) >= 0) {
+			if nl := strings.IndexByte(s[j:], '\n'); nl >= 0 {
+				j += nl + 1
+				wordPos = true
+				continue
+			}
+			return 0, false
+		}
+		// An unconsumed heredoc inside $(...) may contain `)` in its body;
+		// fail closed rather than closing $(...) on body text.
+		if c == '<' && j+1 < len(s) && s[j+1] == '<' && (j+2 >= len(s) || s[j+2] != '<') {
+			if budget != nil {
+				*budget = -1
+			}
+			return 0, false
+		}
+		if c == '\'' {
+			wordStart = -1
+			wordPos = false
+			markPatternToken()
+			inSingle = true
+			j++
+			continue
+		}
+		if c == '$' && j+1 < len(s) && s[j+1] == '\'' {
+			wordStart = -1
+			wordPos = false
+			markPatternToken()
+			inSingle, inANSI = true, true
+			j += 2
+			continue
+		}
+		if c == '"' {
+			wordStart = -1
+			wordPos = false
+			markPatternToken()
+			inDouble = true
+			j++
+			continue
+		}
+		if c == '`' {
+			wordStart = -1
+			wordPos = false
+			markPatternToken()
+			inBacktick = true
+			j++
+			continue
+		}
+		if c == '{' && wordStart < 0 && wordPos {
+			wordPos = true
+			j++
+			continue
+		}
+		if c == '(' {
+			flushWord(j)
+			// In a case pattern, an optional leading `(` before the pattern
+			// does not open a subshell.
+			if len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state != caseBody {
+				cases[len(cases)-1].state = casePatternCont
+				j++
+				continue
+			}
+			depth++
+			wordPos = true
+			j++
+			continue
+		}
+		if c == ')' {
+			flushWord(j)
+			if len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state != caseBody {
+				cases[len(cases)-1].state = caseBody
+				wordPos = true
+				j++
+				continue
+			}
+			depth--
+			if depth == 0 {
+				return j, true
+			}
+			wordPos = false
+			j++
+			continue
+		}
+		if c == ';' || c == '&' || c == '|' || c == '\n' {
+			flushWord(j)
+			if c == '|' && len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state != caseBody {
+				// `|` separates alternatives inside a case pattern, so
+				// a following `esac` is still a pattern word, not the closer.
+				cases[len(cases)-1].state = casePatternCont
+				wordPos = false
+				j++
+				continue
+			}
+			if c == ';' && j+1 < len(s) && (s[j+1] == ';' || s[j+1] == '&') {
+				if len(cases) > 0 && cases[len(cases)-1].depth == depth {
+					cases[len(cases)-1].state = casePatternStart
+				}
+				j += 2
+				if j < len(s) && s[j] == '&' {
+					j++
+				}
+				wordPos = true
+				continue
+			}
+			wordPos = true
+			j++
+			continue
+		}
+		if c == ' ' || c == '\t' {
+			flushWord(j)
+			j++
+			continue
+		}
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '!' {
+			if wordStart < 0 {
+				wordStart = j
+			}
+		} else {
+			wordStart = -1
+			wordPos = false
+			markPatternToken()
+		}
+		j++
+	}
+	return 0, false
+}
+
 // heredocSubstitutionSpans returns the $(…) and `…` spans of an unquoted
 // here-document body, the only parts of it the shell executes.
 func heredocSubstitutionSpans(body string) ([]string, bool) {
 	var spans []string
+	budget := 8*len(body) + 4096
 	for i := 0; i < len(body); {
 		switch {
 		case body[i] == '\\' && i+1 < len(body):
 			i += 2
 		case body[i] == '$' && i+1 < len(body) && body[i+1] == '(':
-			depth, j := 1, i+2
-			for j < len(body) && depth > 0 {
-				switch body[j] {
-				case '(':
-					depth++
-				case ')':
-					depth--
-				}
-				j++
-			}
-			if depth != 0 {
+			end, ok := findMatchingParen(body, i+2, &budget)
+			if !ok {
 				return nil, false
 			}
-			spans = append(spans, body[i:j])
-			i = j
+			spans = append(spans, body[i:end+1])
+			i = end + 1
 		case body[i] == '`':
 			j := i + 1
 			for j < len(body) && body[j] != '`' {
@@ -514,15 +822,34 @@ func quoteDecodedWord(word string) string {
 }
 
 // decodeANSICWord decodes the body of a $'…' string starting at cmd[j:] and
-// returns the value and the index just past the closing quote.
+// returns the value and the index just past the closing quote. Bash truncates
+// an ANSI-C word at the first NUL byte (\x00, \0, \u0000, \c@) while still
+// consuming through the closing quote, so we stop recording after a NUL.
 func decodeANSICWord(cmd string, j int) (string, int, bool) {
 	var body strings.Builder
+	truncated := false
 	for j < len(cmd) && cmd[j] != '\'' {
 		if cmd[j] == '\\' && j+1 < len(cmd) {
-			j += decodeEscape(cmd[j:], &body)
+			var chunk strings.Builder
+			j += decodeEscape(cmd[j:], &chunk)
+			if !truncated {
+				s := chunk.String()
+				if nul := strings.IndexByte(s, 0); nul >= 0 {
+					body.WriteString(s[:nul])
+					truncated = true
+				} else {
+					body.WriteString(s)
+				}
+			}
 			continue
 		}
-		body.WriteByte(cmd[j])
+		if !truncated {
+			if cmd[j] == 0 {
+				truncated = true
+			} else {
+				body.WriteByte(cmd[j])
+			}
+		}
 		j++
 	}
 	if j >= len(cmd) {
@@ -566,8 +893,12 @@ func decodeEscape(s string, b *strings.Builder) int {
 	case '\\', '\'', '"':
 		b.WriteByte(s[1])
 		return 2
-	case 'c': // \cX control character
+	case 'c': // \cX control character (\c\\ is 4 bytes in bash -> 0x1c)
 		if len(s) >= 3 {
+			if s[2] == '\\' && len(s) >= 4 && s[3] == '\\' {
+				b.WriteByte('\\' & 0x1f)
+				return 4
+			}
 			if s[2] == '?' {
 				b.WriteByte(0x7f)
 			} else {
@@ -602,8 +933,8 @@ func decodeEscape(s string, b *strings.Builder) int {
 			for end < len(s) && end < 4 && s[end] >= '0' && s[end] <= '7' {
 				end++
 			}
-			if v, err := strconv.ParseUint(s[1:end], 8, 8); err == nil {
-				b.WriteByte(byte(v)) // bash takes octal escapes mod 256
+			if v, err := strconv.ParseUint(s[1:end], 8, 16); err == nil {
+				b.WriteByte(byte(v)) // bash takes octal escapes mod 256 (\400 -> NUL)
 				return end
 			}
 		}

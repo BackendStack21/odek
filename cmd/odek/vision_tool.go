@@ -425,12 +425,18 @@ func (t *visionTool) CallContext(ctx context.Context, argsJSON string) (result s
 		prompt = "Describe this in detail."
 	}
 
-	// Security: classify the file path
+	// Security: resolve directory symlinks before classifying and prompting so
+	// the approval card displays the real target path.
+	resolvedPath, err := resolveReadPath(args.Path)
+	if err != nil {
+		resolvedPath = args.Path
+	}
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "vision", Resource: args.Path, Risk: classifyResolvedPath(args.Path),
+		Name: "vision", Resource: resolvedPath, Risk: danger.ClassifyPath(resolvedPath),
 	}, nil); err != nil {
 		return jsonError(err.Error())
 	}
+	args.Path = resolvedPath
 	if strings.EqualFold(t.visionCfg.Backend, "provider") {
 		if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
 			Name: "vision", Resource: "provider:" + t.visionCfg.Provider, Risk: danger.NetworkEgress,

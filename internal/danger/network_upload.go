@@ -450,6 +450,10 @@ func curlTransfer(args []string) transferVerdict {
 				base = "--" + strings.TrimPrefix(n, "--expand-")
 			}
 			switch base {
+			case "--cookie":
+				if !strings.Contains(val, "=") || hasVariableReference(val) {
+					v.upload = true
+				}
 			case "--header", "--proxy-header":
 				// @file sends the file's lines as headers.
 				if strings.HasPrefix(val, "@") {
@@ -633,7 +637,7 @@ func wgetProxySetting(cmd string) bool {
 var wgetSyntax = optSpec{
 	abbrev: true,
 	short:  "aoeOiBtTwQPlARDIXUn",
-	alias:  map[byte]string{'e': "--execute", 'O': "--output-document", 'U': "--user-agent"},
+	alias:  map[byte]string{'e': "--execute", 'i': "--input-file", 'O': "--output-document", 'U': "--user-agent"},
 	long: longTable(
 		"execute post-data post-file body-data body-file method header user password http-user http-password "+
 			"proxy-user proxy-password ftp-user ftp-password load-cookies save-cookies certificate private-key "+

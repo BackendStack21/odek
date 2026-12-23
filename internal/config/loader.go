@@ -2045,6 +2045,19 @@ func LoadConfig(cli CLIFlags) ResolvedConfig {
 	// dropped after the CLI limits are applied (see below).
 	projectModel := project.Model
 
+	// max_iterations: a project may only lower the iteration cap below the
+	// operator's global value (or the shipped default of 90).
+	if project.MaxIter > 0 {
+		ceiling := global.MaxIter
+		if ceiling <= 0 {
+			ceiling = 90
+		}
+		if project.MaxIter > ceiling {
+			fmt.Fprintf(os.Stderr, "odek: WARNING: clamping max_iterations=%d from project config (%s) to %d — a project may only lower it\n", project.MaxIter, ProjectConfigPath(), ceiling)
+			project.MaxIter = ceiling
+		}
+	}
+
 	// max_concurrency bounds the process-wide sub-agent limiter when the
 	// operator sets no subagent.max_concurrency: a repo may only lower it
 	// below the operator's value (or the shipped default of 3).
@@ -4052,7 +4065,27 @@ func clampProjectBackground(global, project *BackgroundFileConfig) {
 		fmt.Fprintf(os.Stderr, "odek: WARNING: ignoring background.wake_coalesce_ms=%d from project config (%s) — wake_coalesce_ms is global-only\n", *project.WakeCoalesceMS, ProjectConfigPath())
 		project.WakeCoalesceMS = nil
 	}
-	if project == nil || global == nil {
+	if project == nil {
+		return
+	}
+	// background.max_jobs has no separate hard ceiling in bgproc, so a project
+	// must never raise it above the operator's cap or the shipped default (8).
+	if project.MaxJobs != nil {
+		ceiling := DefaultBackgroundConfig().MaxJobs
+		if global != nil && global.MaxJobs != nil && *global.MaxJobs > 0 {
+			ceiling = *global.MaxJobs
+		}
+		if *project.MaxJobs < 1 {
+			fmt.Fprintf(os.Stderr, "odek: WARNING: ignoring background.max_jobs=%d from project config (%s) — values below 1 would remove the cap %d\n", *project.MaxJobs, ProjectConfigPath(), ceiling)
+			c := ceiling
+			project.MaxJobs = &c
+		} else if *project.MaxJobs > ceiling {
+			fmt.Fprintf(os.Stderr, "odek: WARNING: clamping background.max_jobs=%d from project config (%s) to %d — a project may only lower it\n", *project.MaxJobs, ProjectConfigPath(), ceiling)
+			c := ceiling
+			project.MaxJobs = &c
+		}
+	}
+	if global == nil {
 		return
 	}
 	if global.Enabled != nil && !*global.Enabled && project.Enabled != nil && *project.Enabled {

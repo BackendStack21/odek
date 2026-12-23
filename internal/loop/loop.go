@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -2832,13 +2834,13 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 		e.cancelDigestSideCall()
 		if cause, expired := budget.As(context.Cause(ctx)); expired {
 			if _, already := budget.As(err); !already {
-				_, messages, err = e.budgetExceeded(ctx, messages, cause, 0)
+				answer, messages, err = e.budgetExceeded(ctx, messages, cause, 0)
 			}
 		}
 		if e.budget != nil {
 			if berr := e.budget.CheckUsageWithCache(int64(e.TotalInputTokens), int64(e.TotalCacheReadTokens), int64(e.TotalCacheCreationTokens), int64(e.TotalOutputTokens)); berr != nil {
 				if err == nil {
-					err = berr
+					answer, messages, err = e.budgetExceeded(ctx, messages, berr, 0)
 				}
 			}
 		}
@@ -2920,6 +2922,9 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 	// the same approver (wsApprover is per-connection, TelegramApprover is
 	// per-chat). The per-iteration reset below is the primary mechanism; this
 	// defer only covers abnormal exits mid-iteration.
+	if bg, ok := e.approver.(danger.BatchGrantSetter); ok {
+		defer bg.SetBatchGrants(nil)
+	}
 	if ta, ok := e.approver.(trustAllSetter); ok {
 		defer ta.SetTrustAll(false)
 	}
@@ -3331,6 +3336,12 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 						// Hint mode: corrective cycle — the loop
 						// continues instead of returning. The verdict
 						// prose is untrusted-wrapped in the system hint.
+						// Extend the iteration cap by one if we are on the
+						// final iteration (restored on return) so the retry
+						// actually runs instead of falling into exhaustion.
+						if i+1 >= e.maxIter {
+							e.maxIter = i + 2
+						}
 						e.verifyCyclesUsed++
 						messages = append(messages, e.supersedeDraft(result, SupersededVerifyRetry, e.verifyCyclesUsed))
 						messages = append(messages, session.Message{
@@ -3346,11 +3357,14 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 					result.Content = VerifyFailedMarker + "\n\n" + result.Content
 				}
 			} else if e.verifyLastFailed {
-				// The stage can no longer run (cycles exhausted after a
-				// corrective re-try): ship the post-correction answer
-				// marked rather than silently unverified.
+				// The stage could not verify the post-correction answer:
+				// ship it marked rather than silently unverified. Only emit
+				// the "exhausted" skip event when cycles were actually
+				// exhausted (error/budget skips already emitted their own).
 				result.Content = VerifyFailedMarker + "\n\n" + result.Content
-				e.emitVerificationCompleted(VerifyOutcomeSkipped, "exhausted")
+				if !e.verifyCyclesLeft() {
+					e.emitVerificationCompleted(VerifyOutcomeSkipped, "exhausted")
+				}
 				// The answer ships marked unverified: report it as such.
 				e.verifyOutcome = VerifyOutcomeFail
 			}
@@ -3595,8 +3609,9 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 		// single approved batch would auto-approve every dangerous tool for the
 		// remainder of the run.
 		var trustAllApprover trustAllSetter
-		if e.approver != nil && len(result.ToolCalls) > 1 {
-			// Classify each tool call and filter to only those needing approval.
+		var batchGrantApprover danger.BatchGrantSetter
+		if e.approver != nil && execN > 1 {
+			// Classify each admitted tool call and filter to only those needing approval.
 			type riskyCall struct {
 				idx      int
 				name     string
@@ -3606,7 +3621,7 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 			}
 			var risky []riskyCall
 			hasUnclassifiable := false
-			for i, tc := range result.ToolCalls {
+			for i, tc := range result.ToolCalls[:execN] {
 				if taintDenied != nil && taintDenied[i] != "" {
 					// Refused by the untrusted-args gate: it will not run.
 					continue
@@ -3669,18 +3684,26 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 				} else {
 					sb.WriteString(fmt.Sprintf("%d tool actions require approval:\n\n", len(risky)))
 				}
+				riskClasses := make([]danger.RiskClass, 0, len(risky))
 				for i, rc := range risky {
 					// Show the full resource/command. Telegram/Web UI renderers
 					// truncate responsibly; hiding part of a command is exactly
 					// what lets a hidden payload slip through a single approval.
 					sb.WriteString(batchApprovalLine(i, rc.name, rc.resource))
+					riskClasses = append(riskClasses, rc.risk)
 				}
 				if e.approvalCardNote != "" {
 					sb.WriteString("\n" + danger.SanitizeInline(e.approvalCardNote) + "\n")
 				}
 				description := sb.String()
 
-				if err := e.approver.PromptCommand(danger.ToolBatchClass, description, ""); err != nil {
+				var promptErr error
+				if ft, ok := e.approver.(danger.BatchFrictionTracker); ok {
+					promptErr = ft.PromptBatch(riskClasses, description)
+				} else {
+					promptErr = e.approver.PromptCommand(danger.ToolBatchClass, description, "")
+				}
+				if promptErr != nil {
 					batchDenied = true
 					refusedByCard = make([]bool, len(result.ToolCalls))
 					for _, rc := range risky {
@@ -3688,12 +3711,21 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 					}
 				}
 
-				// Approved: set trustAll on the approver if supported, so
-				// individual tool-level PromptCommand calls auto-pass.
-				// Never grant blanket trust when an unclassifiable tool is part
-				// of the same iteration — those tools must prompt individually.
+				// Approved: prefer scoped one-shot grants covering ONLY the
+				// exact (risk, resource) items displayed on the batch card so
+				// omitted siblings and runtime-discovered targets (redirects,
+				// walked sensitive files, same-batch symlink targets) still
+				// prompt independently. Fall back to SetTrustAll only for
+				// legacy approvers that do not implement BatchGrantSetter.
 				if !batchDenied && !hasUnclassifiable {
-					if ta, ok := e.approver.(trustAllSetter); ok {
+					if bg, ok := e.approver.(danger.BatchGrantSetter); ok {
+						var grants []danger.BatchGrant
+						for _, rc := range risky {
+							grants = append(grants, batchGrantsForCall(rc.name, rc.args, rc.risk, rc.resource)...)
+						}
+						bg.SetBatchGrants(grants)
+						batchGrantApprover = bg
+					} else if ta, ok := e.approver.(trustAllSetter); ok {
 						ta.SetTrustAll(true)
 						trustAllApprover = ta
 					}
@@ -3797,7 +3829,7 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 					defer close(done[idx])
 					defer func() {
 						if r := recover(); r != nil {
-							results[idx] = execResult{output: fmt.Sprintf("error: tool %q panicked: %v", tcRef.Function.Name, r), errored: true, outcome: tool.Outcome{Status: "failed", ErrorClass: "panic"}}
+							results[idx] = execResult{output: redact.RedactSecrets(fmt.Sprintf("error: tool %q panicked: %v", tcRef.Function.Name, r)), errored: true, outcome: tool.Outcome{Status: "failed", ErrorClass: "panic"}}
 						}
 					}()
 					for prior := 0; prior < idx; prior++ {
@@ -3872,7 +3904,8 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 							defer stopHeartbeat()
 							defer func() {
 								if r := recover(); r != nil {
-									output = fmt.Sprintf("error: tool %q panicked: %v", tcRef.Function.Name, r)
+									output = redact.RedactSecrets(fmt.Sprintf("error: tool %q panicked: %v", tcRef.Function.Name, r))
+									outcome = tool.Outcome{Status: "failed", ErrorClass: "panic"}
 									errored = true
 								}
 							}()
@@ -3890,7 +3923,7 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 								if res != "" {
 									output = redact.RedactSecrets(res)
 								} else {
-									output = fmt.Sprintf("error: %s", err.Error())
+									output = redact.RedactSecrets(fmt.Sprintf("error: %s", err.Error()))
 								}
 								errored = true
 							} else {
@@ -3928,9 +3961,12 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 
 		cancelTool()
 
-		// Reset the batch trustAll grant now that this iteration's tools have
-		// run. Scoping it to the iteration (rather than deferring to function
-		// return) ensures a later iteration's dangerous tools still prompt.
+		// Reset the batch grants / trustAll flag now that this iteration's
+		// tools have run. Scoping it to the iteration (rather than deferring to
+		// function return) ensures a later iteration's dangerous tools still prompt.
+		if batchGrantApprover != nil {
+			batchGrantApprover.SetBatchGrants(nil)
+		}
 		if trustAllApprover != nil {
 			trustAllApprover.SetTrustAll(false)
 		}
@@ -4529,6 +4565,138 @@ func (e *Engine) buildToolDefs() []llmclient.ToolDef {
 // This mirrors the classification that the actual tool's Call() method
 // performs, so the batch gate only prompts for tools that would
 // actually require user approval.
+// batchGrantsForCall computes the exact scoped one-shot grants corresponding to
+// a tool call explicitly approved on the batch card.
+func batchGrantsForCall(name, args string, risk danger.RiskClass, cardResource string) []danger.BatchGrant {
+	if !danger.TrustShortcutAllowed(risk) {
+		return nil
+	}
+	// resolveGrantPath mirrors cmd/odek's resolveReadPath / resolveWritePath:
+	// anchor relative paths to cwd, walk up parent directories to resolve the
+	// deepest existing ancestor symlink, and leave the final component intact.
+	// For directory-walking tools, a final component that is itself a symlink
+	// to a directory resolves to its target (matching resolveWalkRoot).
+	resolveGrantPath := func(p string, followDirLeaf bool) string {
+		if p == "" {
+			return ""
+		}
+		abs := p
+		if !filepath.IsAbs(abs) {
+			if cwd, err := os.Getwd(); err == nil {
+				abs = filepath.Join(cwd, abs)
+			}
+		}
+		abs = filepath.Clean(abs)
+		if followDirLeaf {
+			if fi, err := os.Lstat(abs); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				if target, err := filepath.EvalSymlinks(abs); err == nil {
+					if st, err := os.Stat(target); err == nil && st.IsDir() {
+						return target
+					}
+				}
+			}
+		}
+		dir := filepath.Dir(abs)
+		base := filepath.Base(abs)
+		cur := dir
+		for {
+			if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+				rel := strings.TrimPrefix(dir, cur)
+				return filepath.Join(resolved, rel, base)
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				return abs
+			}
+			cur = parent
+		}
+	}
+	switch name {
+	case "shell", "terminal", "bg_start":
+		var p struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal([]byte(args), &p) == nil && p.Command != "" {
+			return []danger.BatchGrant{{Risk: risk, Resource: p.Command}}
+		}
+	case "http_request":
+		var p struct {
+			URL     string            `json:"url"`
+			Method  string            `json:"method"`
+			Headers map[string]string `json:"headers"`
+		}
+		if json.Unmarshal([]byte(args), &p) == nil && p.URL != "" {
+			var grants []danger.BatchGrant
+			urlRisk := danger.ClassifyURL(p.URL)
+			if danger.TrustShortcutAllowed(urlRisk) {
+				grants = append(grants, danger.BatchGrant{Risk: urlRisk, Resource: p.URL})
+			}
+			reqRisk := danger.HTTPRequestClass(p.Method, p.Headers)
+			if reqRisk != danger.NetworkEgress && danger.TrustShortcutAllowed(reqRisk) {
+				method := strings.ToUpper(strings.TrimSpace(p.Method))
+				if method == "" {
+					method = "GET"
+				}
+				res := method + " " + p.URL
+				if len(p.Headers) > 0 {
+					names := make([]string, 0, len(p.Headers))
+					for k := range p.Headers {
+						names = append(names, k)
+					}
+					sort.Strings(names)
+					res += " (headers: " + strings.Join(names, ", ") + ")"
+				}
+				grants = append(grants, danger.BatchGrant{Risk: reqRisk, Resource: res})
+			}
+			return grants
+		}
+	case "diff":
+		var p struct {
+			PathA string `json:"path_a"`
+			PathB string `json:"path_b"`
+			Path  string `json:"path"`
+		}
+		if json.Unmarshal([]byte(args), &p) == nil {
+			paths := []string{p.Path}
+			if p.PathA != "" && p.PathB != "" {
+				paths = []string{p.PathA, p.PathB}
+			}
+			var grants []danger.BatchGrant
+			for _, raw := range paths {
+				if raw == "" {
+					continue
+				}
+				resolved := resolveGrantPath(raw, false)
+				c := danger.ClassifyPath(resolved)
+				if danger.TrustShortcutAllowed(c) {
+					grants = append(grants, danger.BatchGrant{Risk: c, Resource: resolved})
+				}
+			}
+			return grants
+		}
+	case "write_file", "patch", "read_file", "search_files", "file_info", "glob",
+		"json_query", "tree", "count_lines", "checksum",
+		"sort", "head_tail", "base64", "tr", "word_count", "transcribe":
+		var p struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal([]byte(args), &p) == nil && p.Path != "" {
+			followDir := name == "search_files" || name == "glob" || name == "tree"
+			resolved := resolveGrantPath(p.Path, followDir)
+			grants := []danger.BatchGrant{{Risk: risk, Resource: resolved}}
+			if name == "transcribe" {
+				pathRisk := danger.ClassifyPath(resolved)
+				if pathRisk != risk && danger.TrustShortcutAllowed(pathRisk) {
+					grants = append(grants, danger.BatchGrant{Risk: pathRisk, Resource: resolved})
+				}
+				grants = append(grants, danger.BatchGrant{Risk: danger.NetworkEgress, Resource: "provider:*"})
+			}
+			return grants
+		}
+	}
+	return []danger.BatchGrant{{Risk: risk, Resource: cardResource}}
+}
+
 func classifyToolCall(name, args string) (danger.RiskClass, string) {
 	return classifyToolCallCtx(context.Background(), name, args)
 }

@@ -40,7 +40,7 @@ func ttyClarifyAnswer(question string) (string, error) {
 			return fmt.Errorf("no principal available")
 		}
 		defer tty.Close()
-		fmt.Fprintf(os.Stderr, "\n❓ %s\n   answer: ", question)
+		fmt.Fprintf(os.Stderr, "\n❓ %s\n   answer: ", danger.SanitizeForDisplay(question))
 
 		type result struct {
 			line string
