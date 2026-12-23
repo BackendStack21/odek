@@ -1,27 +1,30 @@
 # odek
 
-> odek is a minimal autonomous agent runtime written in Go — a ReAct (Reasoning + Acting) loop with zero frameworks (stdlib plus a few focused packages), shipped as a single ~15 MB static binary with instant startup. It runs tasks from the CLI, an interactive REPL, a web UI, a Telegram bot, scheduled jobs, or as a Go library, and can execute shell commands, edit files, browse the web, transcribe audio, analyze images, spawn sub-agents, and connect to MCP servers.
+> odek is a minimal autonomous agent runtime written in Go — a ReAct (Reasoning + Acting) loop with zero frameworks (stdlib plus 7 direct modules, 8 total in `go.sum`), shipped as a single ~15 MB static binary with instant startup. It runs tasks from the CLI, an interactive REPL, an embedded web UI, a Telegram bot, scheduled jobs, or as a Go library, and can execute shell commands, edit files, browse the web, transcribe audio, analyze images, spawn OS-process sub-agents, and connect to MCP servers.
 
 Module path: `github.com/BackendStack21/odek`. Repository: https://github.com/BackendStack21/odek
 
 ## Start here
 
-- [Getting Started](https://raw.githubusercontent.com/BackendStack21/odek/main/GETTING_STARTED.md): from zero to first task — install, GLM 5.3 Flash (z.ai) subscription setup, sandbox, and the optional bodek TUI
+- [Getting Started](https://raw.githubusercontent.com/BackendStack21/odek/main/GETTING_STARTED.md): from zero to first task — install, provider setup, Docker sandbox, and the optional bodek TUI
 - [Cheat Sheet](https://odek.21no.de/CHEATSHEET.md): CLI quick reference and the most common commands at a glance
-- [CLI Reference](https://odek.21no.de/CLI.md): every command, flag, and subcommand (`run`, `serve`, `telegram`, `schedule`, `subagent`, `memory`, `skill`, `audit`, `cleanup`, `upgrade`, `mcp`)
+- [CLI Reference](https://odek.21no.de/CLI.md): every command, flag, and subcommand (`run`, `serve`, `telegram`, `schedule`, `subagent`, `memory`, `skill`, `audit`, `cleanup`, `logs`, `upgrade`, `mcp`)
 - [Configuration](https://odek.21no.de/CONFIG.md): five-layer config priority (`~/.odek/secrets.env` → `~/.odek/config.json` → `./odek.json` → `ODEK_*` env vars → CLI flags) and every config field
 - [Providers](https://odek.21no.de/PROVIDERS.md): go-llm-sdk provider ids, `--provider`, last-resort context windows, and API key setup
 - [Migration](https://odek.21no.de/MIGRATION.md): v1 → v2 (provider + model, deleted KnownProfiles)
 
 ## Architecture and internals
 
-- [Security Architecture](https://odek.21no.de/SECURITY.md): prompt-injection defenses, untrusted-content wrapping, danger classifier, approval gates, sandboxing model — read this before modifying any security-sensitive code
+- [Security Architecture](https://odek.21no.de/SECURITY.md): prompt-injection defenses, untrusted-content wrapping, taint-span escalation, 12-class danger classifier, approval gates, Sigstore-verified upgrades, sandboxing model — read this before modifying any security-sensitive code
 - [Sandboxing](https://odek.21no.de/SANDBOXING.md): Docker sandbox lifecycle, volume confinement, read-only enforcement, project sandbox approval flow
-- [Sub-agents](https://odek.21no.de/SUBAGENTS.md): `delegate_tasks` tool and `odek subagent` — real OS processes with trust levels, risk caps, and FD-based API key handoff
+- [Planning & Checks](https://odek.21no.de/PLANNING.md): structured plans, engine-recorded completion checks, and post-batch reconciliation
+- [Streaming & Verification](https://odek.21no.de/STREAMING.md): protocol v2 delta streaming, optional final-answer verification pass (`hint`/`strict`), and `answer_superseded`
+- [Sub-agents](https://odek.21no.de/SUBAGENTS.md): `delegate_tasks` tool and `odek subagent` — real OS processes with 21 starter capability profiles, trust levels, risk caps, and FD-based API key handoff
 - [Tool Selection](https://odek.21no.de/TOOL_SELECTION.md): restricting which built-in tools the LLM can see
 - [Prompt Caching](https://odek.21no.de/CACHING.md): provider prompt-caching support, cost and latency effects
 - [MCP Integration](https://odek.21no.de/MCP.md): odek as MCP server (stdio) and as MCP client, per-tool approval flow
 - [Extension Contract](https://odek.21no.de/EXTENSIONS.md): odek-extension/v1 — MCP per-server limits, artifact refs, runtime events, execution budgets
+- [Operational Logging](https://odek.21no.de/LOGGING.md): structured `odek.log/v1` runtime logs and `odek logs` queries
 - [Development](https://odek.21no.de/DEVELOPMENT.md): build, test, release workflow, and contributor notes
 
 ## Memory and sessions
@@ -34,6 +37,7 @@ Module path: `github.com/BackendStack21/odek`. Repository: https://github.com/Ba
 ## Interfaces and deployment
 
 - [Web UI](https://odek.21no.de/WEBUI.md): `odek serve` — embedded single-page UI, WebSocket protocol, CSRF/session tokens, REST API
+- [bodek TUI](https://bodek.21no.de): optional pure Bubble Tea terminal workspace for `odek serve`
 - [Telegram Bot](https://odek.21no.de/TELEGRAM.md): bot setup, slash commands, voice/photo handling, chat-scoped sessions and plans
 - [Schedules](https://odek.21no.de/SCHEDULES.md): `odek schedule` — recurring/one-shot autonomous runs
 - [Docker Compose Guide](https://odek.21no.de/DOCKER_COMPOSE_USER_GUIDE.md): running odek in Docker under two permission profiles

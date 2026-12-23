@@ -2,8 +2,9 @@
 document.documentElement.classList.add('js');
 
 document.querySelectorAll('[data-copy]').forEach((btn) => {
+  btn.hidden = false;
   btn.addEventListener('click', async () => {
-    const block = btn.closest('.code-block');
+    const block = btn.closest('.code-block, .command');
     const pre = block && block.querySelector('pre');
     const text = pre ? pre.textContent : '';
     if (!text) return;

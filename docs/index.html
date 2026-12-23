@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#030304">
+  <meta name="theme-color" content="#050507">
   <meta name="color-scheme" content="dark">
-  <title>odek · Go agent runtime in one static binary</title>
-  <meta name="description" content="A ReAct agent runtime in one static Go binary (~15 MB). Seven modules in the whole dependency graph, 30+ built-in tools, Docker sandbox on by default, fail-closed when unattended, unrecognized shell commands denied. MIT.">
+  <title>odek — Autonomous Go agent runtime in one static binary</title>
+  <meta name="description" content="A ReAct agent runtime in one static Go binary (~15 MB). 7 direct modules (8 total in go.sum), 35 built-in tools, Docker sandbox on by default, 12 risk classes, Sigstore-verified upgrades. MIT.">
   <link rel="canonical" href="https://odek.21no.de/">
   <link rel="robots" href="/robots.txt">
   <link rel="sitemap" href="/sitemap.xml">
@@ -14,8 +14,8 @@
   <meta property="og:site_name" content="odek">
   <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://odek.21no.de/">
-  <meta property="og:title" content="odek — Go agent runtime in one static binary">
-  <meta property="og:description" content="One static Go binary, zero frameworks. Docker sandbox on by default, fail-closed when unattended, and a prompt-injection test suite that runs the real binary against a deliberately compromised model.">
+  <meta property="og:title" content="odek — One static binary. Zero frameworks.">
+  <meta property="og:description" content="Autonomous Go ReAct agent runtime (~15 MB). Docker sandbox on by default, 12 risk classes, final-answer verification, embedded Web UI, and 7,800+ tests.">
   <meta property="og:image" content="https://odek.21no.de/og-image.png">
   <meta property="og:image:secure_url" content="https://odek.21no.de/og-image.png">
   <meta property="og:image:type" content="image/png">
@@ -23,15 +23,16 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="odek — one static binary, zero frameworks: a Go autonomous agent runtime that is sandboxed, fail-closed unattended and injection-tested">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="odek — Go agent runtime in one static binary">
-  <meta name="twitter:description" content="One static Go binary, zero frameworks. Docker sandbox on by default, fail-closed when unattended, and a prompt-injection test suite that runs the real binary against a deliberately compromised model.">
+  <meta name="twitter:title" content="odek — One static binary. Zero frameworks.">
+  <meta name="twitter:description" content="Autonomous Go ReAct agent runtime (~15 MB). Docker sandbox on by default, 12 risk classes, embedded Web UI, and Sigstore-verified upgrades.">
   <meta name="twitter:image" content="https://odek.21no.de/og-image.png">
   <meta name="twitter:image:alt" content="odek — one static binary, zero frameworks: a Go autonomous agent runtime that is sandboxed, fail-closed unattended and injection-tested">
-  <meta name="keywords" content="odek, Go, autonomous agent, ReAct, GLM 5.3 Flash, z.ai, MCP, Docker sandbox, prompt injection, agent security, bodek">
+  <meta name="keywords" content="odek, Go, autonomous agent, ReAct, DeepSeek, GLM 5.3 Flash, z.ai, MCP, Docker sandbox, prompt injection, agent security, Sigstore, bodek">
   <meta name="robots" content="index, follow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/favicon.svg">
+  <link rel="preload" href="/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/azeret-mono.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/ember.css">
   <script type="application/ld+json">
@@ -41,7 +42,7 @@
   "name": "odek",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Linux, macOS",
-  "description": "A static Go binary (~15 MB) that runs an autonomous ReAct agent loop. Zero frameworks. Provider-agnostic. Sandbox on by default, fail-closed when unattended.",
+  "description": "A static Go binary (~15 MB) that runs an autonomous ReAct agent loop. Zero frameworks, 7 direct modules (8 total in go.sum), provider-agnostic, Docker sandbox on by default, fail-closed when unattended.",
   "url": "https://odek.21no.de",
   "downloadUrl": "https://github.com/BackendStack21/odek/releases",
   "license": "https://github.com/BackendStack21/odek/blob/main/LICENSE",
@@ -61,15 +62,15 @@
       "name": "What is odek?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "odek is a static Go binary (~15 MB) that runs an autonomous ReAct agent loop. Its entire dependency graph is seven Go modules. It is provider-agnostic and ships 30+ built-in tools, parallel tool execution, persistent memory, an MCP server and client, a Docker sandbox (on by default), a Web UI, a Telegram bot, and cron schedules — with no frameworks and no Python venv."
+        "text": "odek is a static Go binary (~15 MB) that runs an autonomous ReAct agent loop. Its dependency graph is 7 direct Go modules (8 total in go.sum). It is provider-agnostic and ships 35 built-in tools, parallel tool execution, persistent memory, an MCP server and client, a Docker sandbox (on by default), an embedded Web UI, a Telegram bot, and cron schedules — with zero frameworks and no Python venv."
       }
     },
     {
       "@type": "Question",
-      "name": "How do I install odek?",
+      "name": "How do I install and update odek?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Run: curl -fsSL https://odek.21no.de/install.sh | sh — it downloads the Linux or macOS binary, verifies the SHA-256 against the release checksums.txt, and installs to /usr/local/bin (or ~/.local/bin when /usr/local/bin is not writable). Do not use go install …@latest — Go ignores v2 tags for this module path and would install an older v1 release. To build from source, clone the latest release tag and go install with -ldflags that pin that tag."
+        "text": "Run: curl -fsSL https://odek.21no.de/install.sh | sh — it downloads the Linux or macOS binary, verifies SHA-256 against the release checksums.txt, and installs to /usr/local/bin (or ~/.local/bin). Later, odek upgrade verifies both the SHA-256 checksum and the keyless Sigstore Fulcio/Rekor signature bundle before replacing the binary. Do not use go install …@latest because Go ignores v2 tags on this module path."
       }
     },
     {
@@ -77,7 +78,7 @@
       "name": "Which LLM providers does odek support?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Built-in ids: deepseek (engine default), openai, anthropic, gemini, zai, kimi, plus any OpenAI-compatible endpoint. The documented getting-started path is z.ai with model glm-5.3-flash and ZAI_API_KEY."
+        "text": "Built-in ids: deepseek (engine default), openai, anthropic, gemini, zai, kimi, plus any OpenAI-compatible endpoint such as OpenRouter."
       }
     },
     {
@@ -85,7 +86,7 @@
       "name": "Can odek run as a Telegram bot?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. odek telegram uses outbound long-polling (no open ports). It is fail-closed unless ALLOWED_CHATS or ALLOWED_USERS is set. Risky commands prompt Approve or Deny in chat; Trust Session is hidden for destructive, blocked, unknown, persistence, unread_exec, and tool_batch classes, and friction engages after three same-class approvals in 60 seconds."
+        "text": "Yes. odek telegram uses outbound long-polling (no open ports) and fails closed unless ALLOWED_CHATS or ALLOWED_USERS is set. Risky commands prompt Approve or Deny in chat, Trust Session is hidden for destructive, blocked, unknown, persistence, unread_exec, and tool_batch classes, and friction engages after three same-class approvals in 60 seconds."
       }
     },
     {
@@ -105,131 +106,333 @@
 
   <header class="topbar">
     <div class="wrap">
-      <a class="brand" href="#main">odek</a>
+      <div class="brand-group">
+        <a class="brand" href="#main" aria-label="Odek home">odek</a>
+        <a class="sibling-pill" href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">+ bodek TUI ↗</a>
+      </div>
       <nav class="nav" aria-label="Primary">
-        <a href="#gallery">web ui</a>
-        <a href="#why-odek">why odek</a>
-        <a href="#install">start</a>
-        <a href="https://github.com/BackendStack21/odek/blob/main/GETTING_STARTED.md" target="_blank" rel="noopener noreferrer">guide</a>
-        <a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek</a>
-        <a href="https://github.com/BackendStack21/odek" target="_blank" rel="noopener noreferrer">github</a>
-        <a href="#next">docs</a>
+        <a href="#gallery">Web UI</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#why-odek">Why Odek</a>
+        <a href="#next">Docs</a>
+        <a href="https://github.com/BackendStack21/odek" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        <a class="nav-cta" href="#install">Get started</a>
       </nav>
     </div>
   </header>
 
   <main id="main" class="wrap">
-
-    <header class="hero">
-      <p class="eyebrow">AGENT RUNTIME · GO · MIT</p>
-      <h1>One binary.<br><span>Seven modules.</span></h1>
-      <p class="lede">Odek is a ReAct agent: it plans, calls tools in parallel, and asks before risky commands. The release binary is <span class="size">~15 MB</span>, the Web UI is embedded in it, and its entire <code>go.sum</code> lists seven modules.</p>
+    <section class="hero" aria-label="Introduction">
+      <p class="eyebrow">AUTONOMOUS AGENT RUNTIME · GO · MIT</p>
+      <h1>One static binary.<br><span>Zero frameworks.</span></h1>
+      <p class="lede">Odek is a ReAct agent runtime in a single <span class="size">~15 MB</span> binary: it plans, runs tools in parallel inside a Docker sandbox, asks before risky commands, embeds its own Web UI, and keeps its entire <code>go.mod</code> to 7 direct modules.</p>
       <div class="hero-actions">
         <a class="button primary" href="#install">Get started <span aria-hidden="true">↗</span></a>
         <a class="button secondary" href="#gallery">Explore the Web UI <span aria-hidden="true">↓</span></a>
       </div>
-      <p class="hero-note">Linux &amp; macOS · amd64 &amp; arm64 · CLI, REPL, Web UI, Telegram, cron</p>
-    </header>
+      <div class="install-bar command" aria-label="One-line install command">
+        <span class="prompt-glyph" aria-hidden="true">$</span>
+        <pre><code>curl -fsSL https://odek.21no.de/install.sh | sh</code></pre>
+        <button type="button" class="cb-copy" data-copy hidden>copy</button>
+      </div>
+      <p class="hero-note">
+        <span>Linux &amp; macOS (amd64 / arm64)</span>
+        <i aria-hidden="true">/</i>
+        <span>SHA-256 installer · Sigstore-verified <code>odek upgrade</code></span>
+        <i aria-hidden="true">/</i>
+        <span>CLI, REPL, Web UI, Telegram, cron, MCP</span>
+      </p>
+    </section>
 
-    <div class="posture-strip" aria-label="Odek by the numbers">
-      <p><strong>7 modules.</strong><span>The full dependency graph: three odek libraries (LLM, MCP, vectors) and four golang.org/x packages.</span></p>
-      <p><strong>12 risk classes.</strong><span>Every shell command is tokenized and classified. Unrecognized commands are denied, not guessed.</span></p>
-      <p><strong>6,000+ tests.</strong><span>Plus 17 fuzz targets. CI runs staticcheck and govulncheck on every push.</span></p>
+    <div class="posture-strip" aria-label="Odek verified engineering metrics">
+      <article class="metric-card">
+        <strong>7 direct deps</strong>
+        <span>8 total in <code>go.sum</code>: three 21no.de libraries (LLM, MCP, vectors) and four <code>golang.org/x</code> packages (+1 indirect <code>x/text</code>).</span>
+      </article>
+      <article class="metric-card">
+        <strong>12 risk classes</strong>
+        <span>Syntax-parsed shell &amp; URL classifier. Unrecognized commands are denied, never guessed.</span>
+      </article>
+      <article class="metric-card">
+        <strong>7,800+ tests</strong>
+        <span>Plus 19 fuzz targets, regression-pinned <code>SECURITY.md</code> mitigations, <code>staticcheck</code>, and <code>govulncheck</code>.</span>
+      </article>
+      <article class="metric-card">
+        <strong>Sigstore + Docker</strong>
+        <span>Isolated Docker sandbox on by default; <code>odek upgrade</code> verifies keyless Fulcio/Rekor release bundles.</span>
+      </article>
     </div>
 
     <section class="gallery" id="gallery" aria-labelledby="gallery-h">
-      <div class="gallery-heading">
-        <div><p class="eyebrow">WEB UI · EMBEDDED IN THE BINARY</p><h2 id="gallery-h">No Node.<br>No build step.</h2></div>
-        <a href="/WEBUI.md">Explore Web UI docs ↗</a>
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">01 / WEB UI · EMBEDDED IN THE BINARY</p>
+          <h2 id="gallery-h">No Node.<br>No build step.</h2>
+        </div>
+        <a class="section-link" href="/WEBUI.md">Explore Web UI docs ↗</a>
       </div>
-      <div class="gallery-controls" aria-label="Choose a Web UI view" hidden>
-        <button type="button" aria-pressed="true" aria-controls="view-results" data-view="results">01 <span>Tool output</span></button>
-        <button type="button" aria-pressed="false" aria-controls="view-plan" data-view="plan">02 <span>Plan &amp; checks</span></button>
-        <button type="button" aria-pressed="false" aria-controls="view-approval" data-view="approval">03 <span>Approvals</span></button>
-        <button type="button" aria-pressed="false" aria-controls="view-agents" data-view="agents">04 <span>Sub-agents</span></button>
-        <button type="button" aria-pressed="false" aria-controls="view-workspace" data-view="workspace">05 <span>New session</span></button>
-        <button type="button" aria-pressed="false" aria-controls="view-commands" data-view="commands">06 <span>Command palette</span></button>
+
+      <div class="gallery-frame">
+        <div class="stage-chrome">
+          <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div class="gallery-controls" role="tablist" aria-label="Choose a Web UI view" hidden>
+            <button type="button" role="tab" id="gtab-results" aria-controls="view-results" aria-selected="true" tabindex="0" data-view="results">01 <span>Tool output</span></button>
+            <button type="button" role="tab" id="gtab-plan" aria-controls="view-plan" aria-selected="false" tabindex="-1" data-view="plan">02 <span>Plan &amp; checks</span></button>
+            <button type="button" role="tab" id="gtab-approval" aria-controls="view-approval" aria-selected="false" tabindex="-1" data-view="approval">03 <span>Approvals</span></button>
+            <button type="button" role="tab" id="gtab-agents" aria-controls="view-agents" aria-selected="false" tabindex="-1" data-view="agents">04 <span>Sub-agents</span></button>
+            <button type="button" role="tab" id="gtab-workspace" aria-controls="view-workspace" aria-selected="false" tabindex="-1" data-view="workspace">05 <span>New session</span></button>
+            <button type="button" role="tab" id="gtab-commands" aria-controls="view-commands" aria-selected="false" tabindex="-1" data-view="commands">06 <span>Palette</span></button>
+          </div>
+          <span class="chrome-meta">127.0.0.1:8080 · go:embed</span>
+        </div>
+
+        <div class="gallery-stage">
+          <figure id="view-results" data-gallery-view="results">
+            <a href="/gallery/results.png" target="_blank" rel="noopener" aria-label="Open full-size tool output screenshot"><img src="/gallery/results.png" width="1280" height="720" fetchpriority="high" alt="Odek Web UI with the session rail, a conversation, and the Deliverables inspector showing a diff with removed and added CSS lines."></a>
+            <figcaption><div><h3>Tool output, rendered.</h3><p>Every tool return is listed with its recorded outcome. Diffs, code, and terminal output open in the inspector: search, raw view, copy, save, and split diff.</p></div><a href="/gallery/results.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+          </figure>
+          <figure id="view-plan" data-gallery-view="plan">
+            <a href="/gallery/plan.png" target="_blank" rel="noopener" aria-label="Open full-size plan screenshot"><img src="/gallery/plan.png" width="1280" height="720" loading="lazy" alt="The Overview inspector shows a three-step plan: two steps marked complete, verification in progress, each with Request verification and Related results actions."></a>
+            <figcaption><div><h3>Plan status is not proof.</h3><p>The Overview shows plan steps marked complete, labelled “verification requires evidence,” with links to the tool results recorded behind each step.</p></div><a href="/gallery/plan.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+          </figure>
+          <figure id="view-approval" data-gallery-view="approval">
+            <a href="/gallery/approval.png" target="_blank" rel="noopener" aria-label="Open full-size approval screenshot"><img src="/gallery/approval.png" width="1280" height="720" loading="lazy" alt="An approval card for a network_upload operation showing the full curl command, the risk class explanation, deny, allow-until-disconnect, and approve buttons, and a 300-second expiry."></a>
+            <figcaption><div><h3>The command, verbatim, before it runs.</h3><p>A risky command halts the run until you answer. The card displays the exact command, its risk class, and what that class permits. Unanswered requests expire.</p></div><a href="/gallery/approval.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+          </figure>
+          <figure id="view-agents" data-gallery-view="agents">
+            <a href="/gallery/agents.png" target="_blank" rel="noopener" aria-label="Open full-size sub-agents screenshot"><img src="/gallery/agents.png" width="1280" height="720" loading="lazy" alt="Three delegated sub-agents: two running and one finished, shown as cards in the conversation and as rows in the inspector with step, iteration, token, and last-tool details and stop buttons."></a>
+            <figcaption><div><h3>Sub-agents, one row each.</h3><p>Delegated tasks run in parallel as real OS processes. Each reports phase, step, tokens, and last tool; running children can be stopped individually.</p></div><a href="/gallery/agents.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+          </figure>
+          <figure id="view-workspace" data-gallery-view="workspace">
+            <a href="/gallery/workspace.png" target="_blank" rel="noopener" aria-label="Open full-size new session screenshot"><img src="/gallery/workspace.png" width="1280" height="720" loading="lazy" alt="The new-session workspace with the session rail, suggested starting tasks, and a composer containing a task that references a docs file with @."></a>
+            <figcaption><div><h3>Start with a task.</h3><p>Type the task, reference files or past sessions with <code>@</code>, attach images or files, and pick the model and budgets under Run settings.</p></div><a href="/gallery/workspace.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+          </figure>
+          <figure id="view-commands" data-gallery-view="commands">
+            <a href="/gallery/commands.png" target="_blank" rel="noopener" aria-label="Open full-size command palette screenshot"><img src="/gallery/commands.png" width="1280" height="720" loading="lazy" alt="The command palette over the workspace, listing sessions and commands such as export, theme, and keyboard shortcuts."></a>
+            <figcaption><div><h3>Command palette.</h3><p><code>⌘K</code> searches sessions, commands, models, and inspector views from one keyboard prompt.</p></div><a href="/gallery/commands.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+          </figure>
+        </div>
       </div>
-      <div class="gallery-stage">
-        <figure id="view-results" data-gallery-view="results">
-          <a href="/gallery/results.png" target="_blank" rel="noopener" aria-label="Open full-size tool output screenshot"><img src="/gallery/results.png" width="1280" height="720" fetchpriority="high" alt="Odek Web UI with the session rail, a conversation, and the Deliverables inspector showing a diff with removed and added CSS lines."></a>
-          <figcaption><div><h3>Tool output, rendered.</h3><p>Every tool return is listed with its recorded outcome. Diffs, code, and terminal output open in the inspector: search, raw view, copy, save, split diff.</p></div><a href="/gallery/results.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
-        </figure>
-        <figure id="view-plan" data-gallery-view="plan">
-          <a href="/gallery/plan.png" target="_blank" rel="noopener" aria-label="Open full-size plan screenshot"><img src="/gallery/plan.png" width="1280" height="720" loading="lazy" alt="The Overview inspector shows a three-step plan: two steps marked complete, verification in progress, each with Request verification and Related results actions."></a>
-          <figcaption><div><h3>Plan status is not proof.</h3><p>The Overview shows plan steps the agent marked complete, labelled “verification requires evidence,” with links to the tool results behind each step.</p></div><a href="/gallery/plan.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
-        </figure>
-        <figure id="view-approval" data-gallery-view="approval">
-          <a href="/gallery/approval.png" target="_blank" rel="noopener" aria-label="Open full-size approval screenshot"><img src="/gallery/approval.png" width="1280" height="720" loading="lazy" alt="An approval card for a network_upload operation showing the full curl command, the risk class explanation, deny, allow-until-disconnect, and approve buttons, and a 300-second expiry."></a>
-          <figcaption><div><h3>The command, verbatim, before it runs.</h3><p>A risky command stops the run until you answer. The card shows the exact command, its risk class, and what that class means. Unanswered requests expire.</p></div><a href="/gallery/approval.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
-        </figure>
-        <figure id="view-agents" data-gallery-view="agents">
-          <a href="/gallery/agents.png" target="_blank" rel="noopener" aria-label="Open full-size sub-agents screenshot"><img src="/gallery/agents.png" width="1280" height="720" loading="lazy" alt="Three delegated sub-agents: two running and one finished, shown as cards in the conversation and as rows in the inspector with step, iteration, token, and last-tool details and stop buttons."></a>
-          <figcaption><div><h3>Sub-agents, one row each.</h3><p>Delegated tasks run in parallel. Each one reports phase, step, tokens, and last tool. Running agents can be stopped one at a time; each has its own conversation trace.</p></div><a href="/gallery/agents.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
-        </figure>
-        <figure id="view-workspace" data-gallery-view="workspace">
-          <a href="/gallery/workspace.png" target="_blank" rel="noopener" aria-label="Open full-size new session screenshot"><img src="/gallery/workspace.png" width="1280" height="720" loading="lazy" alt="The new-session workspace with the session rail, suggested starting tasks, and a composer containing a task that references a docs file with @."></a>
-          <figcaption><div><h3>Start with a task.</h3><p>Type the task, reference files or past sessions with <code>@</code>, attach files, and pick the model and limits under Run settings.</p></div><a href="/gallery/workspace.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
-        </figure>
-        <figure id="view-commands" data-gallery-view="commands">
-          <a href="/gallery/commands.png" target="_blank" rel="noopener" aria-label="Open full-size command palette screenshot"><img src="/gallery/commands.png" width="1280" height="720" loading="lazy" alt="The command palette over the workspace, listing sessions and commands such as export, theme, and keyboard shortcuts."></a>
-          <figcaption><div><h3>Command palette.</h3><p><code>⌘K</code> searches sessions, commands, models, and inspector views from one prompt.</p></div><a href="/gallery/commands.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
-        </figure>
+
+      <p class="gallery-note">Actual odek Web UI, captured from the bundled fixture with synthetic sessions — not a recorded agent run. Select any image for full size.</p>
+
+      <div class="serve-launch">
+        <div>
+          <strong>Already have odek?</strong>
+          <span>The Web UI ships inside the binary. Start the server and open the printed token URL—or attach <a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek</a>.</span>
+        </div>
+        <div class="code-block">
+          <div class="cb-header"><span class="cb-lang">terminal</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+          <pre><code>odek serve</code></pre>
+        </div>
       </div>
-      <p class="gallery-note">Actual odek Web UI, captured from the bundled fixture with synthetic sessions — not a recorded agent run. Select an image for full size.</p>
-      <div class="serve-launch"><div><strong>Already have odek?</strong><span>The Web UI ships in the binary. Start the server and open the token URL it prints.</span></div><div class="code-block"><div class="cb-header"><span class="cb-lang">terminal</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>odek serve</code></pre></div></div>
+    </section>
+
+    <section class="capabilities" id="capabilities" aria-labelledby="cap-h">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">02 / BUILT INTO THE ENGINE</p>
+          <h2 id="cap-h">Defense in depth.<br>Zero runtime bloat.</h2>
+        </div>
+        <p>Every major subsystem ships in the single static binary and links directly to its spec.</p>
+      </div>
+
+      <div class="bento-grid">
+        <article class="bento-card wide">
+          <div class="card-top">
+            <span class="card-tag">SECURITY &amp; CONTAINMENT</span>
+            <span class="card-mono">12 classes · taint spans</span>
+          </div>
+          <h3>Sandboxed by default, prompt-injection hardened.</h3>
+          <p>Shell, patch, and file tools run inside an isolated Docker container by default. Untrusted files, web pages, and MCP results arrive wrapped in per-call nonce tags, while sticky taint-span tracking escalates reused untrusted arguments into explicit approval prompts—with 3-in-60s friction gates.</p>
+          <a href="/SECURITY.md">Inspect the security model ↗</a>
+        </article>
+
+        <article class="bento-card">
+          <div class="card-top">
+            <span class="card-tag">VERIFICATION</span>
+            <span class="card-mono">hint · strict</span>
+          </div>
+          <h3>Evidence-checked final answers.</h3>
+          <p>An opt-in verification side-call checks candidate final answers against recorded tool evidence, triggering up to 3 corrective cycles and superseding flawed drafts cleanly.</p>
+          <a href="/STREAMING.md">Read streaming &amp; verify ↗</a>
+        </article>
+
+        <article class="bento-card">
+          <div class="card-top">
+            <span class="card-tag">MEMORY &amp; SKILLS</span>
+            <span class="card-mono">go-vector · provenance</span>
+          </div>
+          <h3>Three-tier memory with trust boundaries.</h3>
+          <p>Facts, rolling buffer, and episodes with semantic recall via <code>go-vector</code>. Tainted episodes and skills stay quarantined until explicitly reviewed and promoted.</p>
+          <a href="/MEMORY.md">Read memory design ↗</a>
+        </article>
+
+        <article class="bento-card wide">
+          <div class="card-top">
+            <span class="card-tag">TOOLS &amp; SWARMS</span>
+            <span class="card-mono">35 native · 21 profiles</span>
+          </div>
+          <h3>Parallel tools &amp; OS-process sub-agents.</h3>
+          <p>Independent tool calls run concurrently (4 by default) with in-process file, diff, JSON, and checksum utilities. Delegate work via <code>delegate_tasks</code> with FD-passed keys, capability profiles, and <code>bg_*</code> wake-on-complete jobs.</p>
+          <a href="/SUBAGENTS.md">Explore sub-agents ↗</a>
+        </article>
+
+        <article class="bento-card wide">
+          <div class="card-top">
+            <span class="card-tag">INTERFACES &amp; MCP</span>
+            <span class="card-mono">stdio MCP · Telegram · cron</span>
+          </div>
+          <h3>Run anywhere: CLI, Web UI, TUI, Telegram, or cron.</h3>
+          <p>Expose odek as an MCP server (<code>odek mcp</code>) or connect external MCP servers with per-tool approval keys and artifact root bounds. Run autonomous schedules via native Vixie cron (<code>odek schedule</code>) or a fail-closed Telegram bot.</p>
+          <a href="/MCP.md">Explore MCP &amp; surfaces ↗</a>
+        </article>
+
+        <article class="bento-card">
+          <div class="card-top">
+            <span class="card-tag">BUDGETS &amp; OPS</span>
+            <span class="card-mono">exit code 4 · odek.log/v1</span>
+          </div>
+          <h3>Hard execution budgets &amp; structured logs.</h3>
+          <p>Enforce caps on wall-clock runtime, tool calls, tokens, and USD spend. Query structured events via <code>odek logs</code> and keep local state bounded with <code>odek cleanup</code>.</p>
+          <a href="/EXTENSIONS.md">Read extension contract ↗</a>
+        </article>
+      </div>
+    </section>
+
+    <section class="arch-section" id="architecture" aria-labelledby="arch-h">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">03 / SYSTEM ARCHITECTURE</p>
+          <h2 id="arch-h">One engine.<br>Every operator surface.</h2>
+        </div>
+        <p>Providers, policies, memory, and sandbox boundaries stay centralized in one binary.</p>
+      </div>
+
+      <div class="arch-diagram" aria-label="Architecture flow from operator surfaces through the odek binary to providers and tools">
+        <div class="arch-col">
+          <p class="arch-label">OPERATOR SURFACES</p>
+          <ul>
+            <li><strong>CLI &amp; REPL</strong><span><code>odek run</code> · <code>odek repl</code></span></li>
+            <li><strong>Embedded Web UI</strong><span><code>odek serve</code> (token URL)</span></li>
+            <li><strong><a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek TUI ↗</a></strong><span>Bubble Tea over WebSocket</span></li>
+            <li><strong>Telegram &amp; Cron</strong><span><code>odek telegram</code> · <code>schedule</code></span></li>
+            <li><strong>MCP Server / Go SDK</strong><span><code>odek mcp</code> · Go API</span></li>
+          </ul>
+        </div>
+        <div class="arch-arrow" aria-hidden="true">→</div>
+        <div class="arch-col core">
+          <p class="arch-label">ODEK BINARY (~15 MB)</p>
+          <ul>
+            <li><strong>ReAct Loop &amp; Plans</strong><span>Rolling compaction + verify pass</span></li>
+            <li><strong>Danger Classifier</strong><span>12 classes + taint-span escalation</span></li>
+            <li><strong>Docker Sandbox</strong><span>On by default, volume-confined</span></li>
+            <li><strong>Memory &amp; Audit</strong><span><code>~/.odek</code> local JSON &amp; vectors</span></li>
+            <li><strong>Budget Checker</strong><span>Runtime, tools, tokens, cost → exit 4</span></li>
+          </ul>
+        </div>
+        <div class="arch-arrow" aria-hidden="true">→</div>
+        <div class="arch-col">
+          <p class="arch-label">MODELS &amp; TOOLS</p>
+          <ul>
+            <li><strong>6 Built-in Providers</strong><span>DeepSeek, OpenAI, Anthropic, Gemini, z.ai, Kimi</span></li>
+            <li><strong>OpenAI-Compatible</strong><span>OpenRouter, local &amp; custom bases</span></li>
+            <li><strong>35 Built-in Tools</strong><span>Shell, files, browser, vision, bg_*</span></li>
+            <li><strong>Sub-Agents</strong><span>OS processes + 21 starter profiles</span></li>
+            <li><strong>External MCP</strong><span>Per-server limits &amp; artifact refs</span></li>
+          </ul>
+        </div>
+      </div>
     </section>
 
     <section class="five-whys" id="why-odek" aria-labelledby="why-h">
       <div class="why-intro">
-        <p class="eyebrow">FIVE DESIGN DECISIONS</p>
+        <p class="eyebrow">04 / FIVE DESIGN DECISIONS</p>
         <h2 id="why-h">Each claim<br><span>links to its source.</span></h2>
         <p>Every dependency is code you inherit. Every permission is reach you grant.</p>
-        <p>Each section below points at the file or doc that backs it.</p>
-        <a href="#install">Install ↗</a>
+        <p>Each decision below points directly at the file or document that backs it.</p>
+        <a href="#install">Jump to quick start ↗</a>
       </div>
       <ol class="why-list">
         <li>
           <span class="why-number" aria-hidden="true">01</span>
-          <div><p class="eyebrow">WHY FEWER DEPENDENCIES?</p><h3>Seven modules.<br><span>That is all of go.sum.</span></h3>
-          <p>No web framework, no CLI framework, no indirect dependencies. The HTTP server, WebSocket framing, cron parser, and terminal line editor are the standard library plus odek’s own code. The Web UI is embedded with <code>go:embed</code>. Install is one file.</p>
-          <p class="why-detail">Three of the seven modules (go-llm-sdk, go-mcp, go-vector) come from the same organization as odek. Fewer modules to review is not the same as no review.</p>
-          <a href="https://github.com/BackendStack21/odek/blob/main/go.mod" target="_blank" rel="noopener noreferrer">Count the dependencies yourself ↗</a></div>
+          <div>
+            <p class="eyebrow">WHY FEWER DEPENDENCIES?</p>
+            <h3>7 direct modules.<br><span>8 total in go.sum.</span></h3>
+            <p>No web framework, no CLI framework, no sprawling dependency tree. The HTTP server, WebSocket framing, cron parser, Sigstore verifier, and terminal line editor are built on Go’s standard library plus odek’s own code. The Web UI is embedded with <code>go:embed</code>.</p>
+            <p class="why-detail">Three direct modules (go-llm-sdk, go-mcp, go-vector) come from the same organization as odek; the other four are <code>golang.org/x</code> (plus indirect <code>golang.org/x/text</code>). Fewer modules to review is not the same as no review.</p>
+            <a href="https://github.com/BackendStack21/odek/blob/main/go.mod" target="_blank" rel="noopener noreferrer">Inspect go.mod yourself ↗</a>
+          </div>
         </li>
         <li>
           <span class="why-number" aria-hidden="true">02</span>
-          <div><p class="eyebrow">WHY A LEAN RUNTIME?</p><h3>Parallel tool calls.<br><span>No process per read.</span></h3>
-          <p>Independent tool calls in one turn run concurrently (4 by default, <code>max_tool_parallel</code>). File reads, search, patch, diff, JSON queries, checksums, and math run in-process instead of shelling out. Near the context limit, old tool output is trimmed and dropped turns are compacted into a digest. At the 90-iteration cap the run ends with a partial-progress summary.</p>
-          <p class="why-detail">Wall-clock time is dominated by the model. The runtime only controls its own overhead.</p>
-          <a href="/TOOL_SELECTION.md">Look under the hood ↗</a></div>
+          <div>
+            <p class="eyebrow">WHY A LEAN RUNTIME?</p>
+            <h3>Parallel tool calls.<br><span>No process per read.</span></h3>
+            <p>Independent tool calls in one turn run concurrently (4 by default, <code>max_tool_parallel</code>). File reads, search, patch, diff, JSON queries, checksums, and math run in-process instead of shelling out. Near the context limit, old tool output trims and dropped turns roll into a compact digest.</p>
+            <p class="why-detail">Wall-clock time is dominated by the model. The runtime only controls its own overhead.</p>
+            <a href="/TOOL_SELECTION.md">Look under the hood ↗</a>
+          </div>
         </li>
         <li>
           <span class="why-number" aria-hidden="true">03</span>
-          <div><p class="eyebrow">WHY SECURITY GUARDRAILS?</p><h3>Unrecognized commands<br><span>are denied.</span></h3>
-          <p>By default, reads, local writes, and plain fetches run; installs, uploads, code execution, and system writes prompt; destructive, blocked, and unrecognized commands are denied. Tools run in a Docker container by default. Web pages, files, and MCP results reach the model inside a per-call nonce tag that marks them untrusted. After three same-class approvals in 60 seconds, the trust shortcut disappears and you type <code>approve</code>.</p>
-          <p class="why-detail">The classifier and injection scanner are rule sets; a novel evasion can get past them. The sandbox is what contains it.</p>
-          <a href="/SECURITY.md">Inspect the guardrails ↗</a></div>
+          <div>
+            <p class="eyebrow">WHY SECURITY GUARDRAILS?</p>
+            <h3>Unrecognized commands<br><span>are denied.</span></h3>
+            <p>By default, reads, local writes, and plain fetches run; installs, uploads, code execution, and system writes prompt; destructive, blocked, and unrecognized commands are denied. Tools run inside Docker by default. Web pages, files, and MCP results reach the model inside per-call nonce tags, and reused untrusted spans escalate to explicit prompts.</p>
+            <p class="why-detail">The classifier and injection scanner are rule sets; a novel evasion can get past them. The sandbox is what contains it.</p>
+            <a href="/SECURITY.md">Inspect the guardrails ↗</a>
+          </div>
         </li>
         <li>
           <span class="why-number" aria-hidden="true">04</span>
-          <div><p class="eyebrow">WHY OPEN SOURCE?</p><h3>Every documented defense<br><span>has a regression test.</span></h3>
-          <p>MIT-licensed Go. <code>security_report_validation_test.go</code> pins each mitigation listed in SECURITY.md, and the classifier is fuzzed for invariants such as “a harmless prefix never lowers a verdict.” Releases ship <code>checksums.txt</code>; the installer and <code>odek upgrade</code> refuse a binary that does not match it.</p>
-          <p class="why-detail">Tested is not certified. Auditable means you can read the implementation, not that someone else already has.</p>
-          <a href="https://github.com/BackendStack21/odek" target="_blank" rel="noopener noreferrer">Read what you run ↗</a></div>
+          <div>
+            <p class="eyebrow">WHY OPEN SOURCE?</p>
+            <h3>Every documented defense<br><span>has a regression test.</span></h3>
+            <p>MIT-licensed Go. <code>security_report_validation_test.go</code> pins each mitigation listed in SECURITY.md, and 19 fuzz targets exercise classifier invariants such as “a harmless prefix never lowers a verdict.” Releases publish <code>checksums.txt</code> plus Sigstore bundles verified by <code>odek upgrade</code>.</p>
+            <p class="why-detail">Tested is not certified. Auditable means you can read the implementation, not that someone else already has.</p>
+            <a href="https://github.com/BackendStack21/odek" target="_blank" rel="noopener noreferrer">Read what you run ↗</a>
+          </div>
         </li>
         <li>
           <span class="why-number" aria-hidden="true">05</span>
-          <div><p class="eyebrow">WHY OWN YOUR AGENT WORKFLOW?</p><h3>Hard budgets.<br><span>Exit code 4.</span></h3>
-          <p>Cap a run’s wall-clock time, tool calls, input and output tokens, and cost (<code>--max-runtime</code>, <code>--max-tool-calls</code>, <code>--max-cost-usd</code>, …). A breach stops the run, saves the session, and exits 4. Six built-in providers plus any OpenAI-compatible endpoint; external tools over MCP. Sessions, memory, and skills stay in <code>~/.odek</code>.</p>
-          <p class="why-detail">The runtime is local. Prompts and tool results go to the model provider you configure. Cost caps apply only when model prices are configured.</p>
-          <a href="/EXTENSIONS.md">Build on your terms ↗</a></div>
+          <div>
+            <p class="eyebrow">WHY OWN YOUR AGENT WORKFLOW?</p>
+            <h3>Hard budgets.<br><span>Exit code 4.</span></h3>
+            <p>Cap a run’s wall-clock time, tool calls, input and output tokens, and cost (<code>--max-runtime</code>, <code>--max-tool-calls</code>, <code>--max-cost-usd</code>). A breach stops the run cleanly, saves the session, and exits 4. Sessions, memory, and skills stay locally under <code>~/.odek</code>.</p>
+            <p class="why-detail">The runtime is local. Prompts and tool results go to the model provider you configure. Cost caps apply only when model prices are configured.</p>
+            <a href="/EXTENSIONS.md">Build on your terms ↗</a>
+          </div>
         </li>
       </ol>
     </section>
 
-    <div class="provider-strip"><p class="eyebrow">BRING YOUR MODEL</p><p class="prov"><a href="/PROVIDERS.md">DeepSeek</a><a href="/PROVIDERS.md">OpenAI</a><a href="/PROVIDERS.md">Anthropic</a><a href="/PROVIDERS.md">Gemini</a><a href="/PROVIDERS.md">z.ai</a><a href="/PROVIDERS.md">Kimi</a><span class="prov-more">+ OpenAI-compatible endpoints</span></p></div>
+    <div class="provider-strip">
+      <p class="eyebrow">BRING YOUR MODEL</p>
+      <p class="prov">
+        <a href="/PROVIDERS.md">DeepSeek</a>
+        <a href="/PROVIDERS.md">OpenAI</a>
+        <a href="/PROVIDERS.md">Anthropic</a>
+        <a href="/PROVIDERS.md">Gemini</a>
+        <a href="/PROVIDERS.md">z.ai</a>
+        <a href="/PROVIDERS.md">Kimi</a>
+        <span class="prov-more">+ OpenRouter &amp; OpenAI-compatible endpoints</span>
+      </p>
+    </div>
 
-    <div class="setup-heading"><p class="eyebrow">FROM DOWNLOAD TO FIRST TASK</p><h2>Four steps<br>to a first task.</h2><p>macOS and Linux · amd64 and arm64 · No Python, Node, or venv.</p><ol class="toc"><li><a href="#install">01 install</a></li><li><a href="#configure">02 configure</a></li><li><a href="#sandbox">03 sandbox</a></li><li><a href="#run">04 first run</a></li><li><a href="#breaks">05 troubleshooting</a></li></ol></div>
+    <div class="setup-heading">
+      <p class="eyebrow">05 / FROM DOWNLOAD TO FIRST TASK</p>
+      <h2>Four steps<br><span>to a first task.</span></h2>
+      <p>macOS and Linux · amd64 and arm64 · No Python, Node, or venv.</p>
+      <ol class="toc">
+        <li><a href="#install">01 install</a></li>
+        <li><a href="#configure">02 configure</a></li>
+        <li><a href="#sandbox">03 sandbox</a></li>
+        <li><a href="#run">04 first run</a></li>
+        <li><a href="#breaks">05 troubleshooting</a></li>
+      </ol>
+    </div>
 
     <section class="need" aria-labelledby="need-h">
       <h2 id="need-h" class="sr-only">What you need</h2>
@@ -241,24 +444,19 @@
           <tbody>
             <tr>
               <td>macOS or Linux</td>
-              <td>Prebuilt binaries, amd64 and arm64. Windows: Go from source.</td>
+              <td>Prebuilt binaries for amd64 and arm64. Windows: build with Go from source.</td>
             </tr>
             <tr>
               <td>A provider API key</td>
-              <td>
-                Choose z.ai, DeepSeek, OpenAI, or OpenRouter in step 02. For z.ai, use
-                (<a href="https://z.ai/subscribe" target="_blank" rel="noopener noreferrer">GLM Coding Plan</a>
-                or pay-as-you-go). Same binary for DeepSeek, OpenAI, Anthropic, Gemini, Kimi, or any OpenAI-compatible endpoint —
-                <a href="/PROVIDERS.md">PROVIDERS.md</a>.
-              </td>
+              <td>Pick DeepSeek, z.ai, OpenAI, or OpenRouter in step 02 (same binary supports Anthropic, Gemini, Kimi, and OpenAI-compatible APIs — <a href="/PROVIDERS.md">PROVIDERS.md</a>).</td>
             </tr>
             <tr>
               <td>Go ≥ 1.27</td>
-              <td>Only if you build from source. Not needed for the prebuilt binary.</td>
+              <td>Only if building from source. Not needed for the prebuilt binary.</td>
             </tr>
             <tr>
               <td>Docker</td>
-              <td>Optional. The sandbox is on by default — opt out in step 03.</td>
+              <td>Optional. Sandbox is on by default — opt out cleanly in step 03.</td>
             </tr>
           </tbody>
         </table>
@@ -267,27 +465,28 @@
 
     <section class="step" id="install" aria-labelledby="install-h">
       <h2 id="install-h"><span class="mark">▸</span> <span class="n">01</span> · install</h2>
-      <p>One line. Checksum-verified prebuilt binary, then <code>~/.local/bin</code> (or <code>/usr/local/bin</code>). If <code>odek version</code> is not found, add that directory to <code>PATH</code>.</p>
+      <p>Checksum-verified prebuilt binary installed to <code>~/.local/bin</code> (or <code>/usr/local/bin</code>). Later, run <code>odek upgrade</code> to self-update with both SHA-256 and keyless Sigstore Fulcio/Rekor verification.</p>
 
-      <div class="code-block">
-        <div class="cb-header">
-          <span class="cb-lang">▸ bash · one line</span>
-          <button type="button" class="cb-copy" data-copy>copy</button>
+      <div class="tabset" data-tabset>
+        <div class="provider-tabs" role="tablist" aria-label="Install method" hidden>
+          <button type="button" role="tab" id="inst-tab-curl" aria-controls="inst-curl" aria-selected="true" tabindex="0">One-line installer</button>
+          <button type="button" role="tab" id="inst-tab-manual" aria-controls="inst-manual" aria-selected="false" tabindex="-1">Manual SHA-256</button>
+          <button type="button" role="tab" id="inst-tab-source" aria-controls="inst-source" aria-selected="false" tabindex="-1">Build from tag</button>
         </div>
-        <pre><code>curl -fsSL https://odek.21no.de/install.sh | sh</code></pre>
-      </div>
-      <p class="copy-hint" hidden>copied — paste in a terminal. The installer refuses to install anything it cannot verify against the release checksums.</p>
 
-      <p>Later, <code>odek upgrade</code> self-updates from GitHub Releases the same way (SHA-256 verified). The script is <a href="https://github.com/BackendStack21/odek/blob/main/docs/install.sh">readable here</a> — pipe-to-sh should always be a choice, not a habit.</p>
-
-      <details>
-        <summary>Prefer manual steps? Download and verify yourself</summary>
-        <div class="code-block">
-          <div class="cb-header">
-            <span class="cb-lang">▸ bash · manual</span>
-            <button type="button" class="cb-copy" data-copy>copy</button>
+        <div class="tab-panel" id="inst-curl" data-panel>
+          <div class="code-block">
+            <div class="cb-header"><span class="cb-lang">bash · one line</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+            <pre><code>curl -fsSL https://odek.21no.de/install.sh | sh</code></pre>
           </div>
-          <pre><code>OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+          <p class="copy-hint" hidden>copied — paste in a terminal. The installer refuses to install anything it cannot verify against the release checksums.</p>
+          <p class="meta">Inspect the script before running: <a href="https://github.com/BackendStack21/odek/blob/main/docs/install.sh" target="_blank" rel="noopener noreferrer">docs/install.sh ↗</a>. Pipe-to-sh should always be a choice, not a habit.</p>
+        </div>
+
+        <div class="tab-panel" id="inst-manual" data-panel>
+          <div class="code-block">
+            <div class="cb-header"><span class="cb-lang">bash · manual verify</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+            <pre><code>OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 ASSET="odek-${OS}-${ARCH}"
 TMP=$(mktemp -d)
@@ -305,18 +504,14 @@ install -m 755 "${TMP}/${ASSET}" "${HOME}/.local/bin/odek"
 rm -rf "${TMP}"
 export PATH="${HOME}/.local/bin:${PATH}"
 odek version</code></pre>
-        </div>
-      </details>
-
-      <details>
-        <summary>Have Go? Install from the latest tag — never <code>go install …@latest</code></summary>
-        <p>Go ignores v2 tags for this repository’s historical v1 module path and would install an older v1 release.</p>
-        <div class="code-block">
-          <div class="cb-header">
-            <span class="cb-lang">▸ bash · source</span>
-            <button type="button" class="cb-copy" data-copy>copy</button>
           </div>
-          <pre><code>TAG=$(git ls-remote --tags --sort=-v:refname \
+        </div>
+
+        <div class="tab-panel" id="inst-source" data-panel>
+          <p>Install from the latest release tag — never <code>go install …@latest</code> (Go ignores v2 tags on this repository’s historical module path and would install an older v1 release).</p>
+          <div class="code-block">
+            <div class="cb-header"><span class="cb-lang">bash · from source</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+            <pre><code>TAG=$(git ls-remote --tags --sort=-v:refname \
   https://github.com/BackendStack21/odek.git \
   | awk '!/\^\{\}$/ {sub("refs/tags/", "", $2); print $2; exit}')
 TMP=$(mktemp -d)
@@ -326,24 +521,31 @@ git clone --depth 1 --branch "${TAG}" \
 rm -rf "${TMP}"
 export PATH="$(go env GOPATH)/bin:$PATH"
 odek version</code></pre>
+          </div>
         </div>
-      </details>
+      </div>
     </section>
 
     <section class="step" id="configure" aria-labelledby="configure-h">
       <h2 id="configure-h"><span class="mark">▸</span> <span class="n">02</span> · configure</h2>
-      <p>Initialize once, then choose your provider below. <code>odek init --global</code> creates <code>~/.odek/config.json</code> with restricted permissions and refuses to overwrite an existing configuration without <code>--force</code>.</p>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">bash · initialize</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>odek init --global</code></pre></div>
-      <p>Merge the selected example into <code>~/.odek/config.json</code>, preserving your other settings. Keep API keys in <code>~/.odek/secrets.env</code>.</p>
-      <div class="provider-tabs" role="tablist" aria-label="Configuration provider" hidden>
-        <button type="button" role="tab" id="config-tab-deepseek" aria-controls="config-deepseek" aria-selected="true" tabindex="0">DeepSeek</button>
-        <button type="button" role="tab" id="config-tab-zai" aria-controls="config-zai" aria-selected="false" tabindex="-1">z.ai</button>
-        <button type="button" role="tab" id="config-tab-openai" aria-controls="config-openai" aria-selected="false" tabindex="-1">OpenAI</button>
-        <button type="button" role="tab" id="config-tab-openrouter" aria-controls="config-openrouter" aria-selected="false" tabindex="-1">OpenRouter</button>
+      <p>Initialize once, then choose your provider below. <code>odek init --global</code> creates <code>~/.odek/config.json</code> with restricted permissions and refuses to overwrite an existing config without <code>--force</code>.</p>
+      <div class="code-block">
+        <div class="cb-header"><span class="cb-lang">bash · initialize</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+        <pre><code>odek init --global</code></pre>
       </div>
-      <div class="provider-example" id="config-deepseek" data-provider-panel>
-        <h3>DeepSeek</h3>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">json · ~/.odek/config.json</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>{
+      <p>Merge your chosen provider block into <code>~/.odek/config.json</code> and keep API keys strictly in <code>~/.odek/secrets.env</code>.</p>
+
+      <div class="tabset" data-tabset>
+        <div class="provider-tabs" role="tablist" aria-label="Configuration provider" hidden>
+          <button type="button" role="tab" id="config-tab-deepseek" aria-controls="config-deepseek" aria-selected="true" tabindex="0">DeepSeek</button>
+          <button type="button" role="tab" id="config-tab-zai" aria-controls="config-zai" aria-selected="false" tabindex="-1">z.ai</button>
+          <button type="button" role="tab" id="config-tab-openai" aria-controls="config-openai" aria-selected="false" tabindex="-1">OpenAI</button>
+          <button type="button" role="tab" id="config-tab-openrouter" aria-controls="config-openrouter" aria-selected="false" tabindex="-1">OpenRouter</button>
+        </div>
+
+        <div class="provider-example" id="config-deepseek" data-panel>
+          <h3>DeepSeek</h3>
+          <div class="code-block"><div class="cb-header"><span class="cb-lang">json · ~/.odek/config.json</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div><pre><code>{
   &quot;provider&quot;: &quot;deepseek&quot;,
   &quot;model&quot;: &quot;deepseek-flash&quot;,
   &quot;providers&quot;: {
@@ -352,12 +554,13 @@ odek version</code></pre>
     }
   }
 }</code></pre></div>
-        <p>Uses Odek’s built-in DeepSeek provider and endpoint. Choose a model available to your API account.</p>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">env · ~/.odek/secrets.env</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>DEEPSEEK_API_KEY=your-api-key-here</code></pre></div>
-      </div>
-      <div class="provider-example" id="config-zai" data-provider-panel>
-        <h3>z.ai</h3>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">json · ~/.odek/config.json</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>{
+          <p>Uses Odek’s built-in DeepSeek provider and endpoint. Choose a model available to your API account.</p>
+          <div class="code-block"><div class="cb-header"><span class="cb-lang">env · ~/.odek/secrets.env</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div><pre><code>DEEPSEEK_API_KEY=your-api-key-here</code></pre></div>
+        </div>
+
+        <div class="provider-example" id="config-zai" data-panel>
+          <h3>z.ai</h3>
+          <div class="code-block"><div class="cb-header"><span class="cb-lang">json · ~/.odek/config.json</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div><pre><code>{
   &quot;provider&quot;: &quot;zai&quot;,
   &quot;model&quot;: &quot;glm-5.3-flash&quot;,
   &quot;providers&quot;: {
@@ -371,12 +574,13 @@ odek version</code></pre>
     &quot;stream_idle_timeout_seconds&quot;: 300
   }
 }</code></pre></div>
-        <p>The endpoint shown is for the GLM Coding Plan. For pay-as-you-go, use <code>https://api.z.ai/api/paas/v4</code>. Check your plan’s model IDs in the <a href="https://z.ai/model-api" target="_blank" rel="noopener noreferrer">z.ai dashboard</a>.</p>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">env · ~/.odek/secrets.env</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>ZAI_API_KEY=your-api-key-here</code></pre></div>
-      </div>
-      <div class="provider-example" id="config-openai" data-provider-panel>
-        <h3>OpenAI</h3>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">json · ~/.odek/config.json</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>{
+          <p>The endpoint shown is for the <a href="https://z.ai/subscribe" target="_blank" rel="noopener noreferrer">GLM Coding Plan</a>. For pay-as-you-go, use <code>https://api.z.ai/api/paas/v4</code>.</p>
+          <div class="code-block"><div class="cb-header"><span class="cb-lang">env · ~/.odek/secrets.env</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div><pre><code>ZAI_API_KEY=your-api-key-here</code></pre></div>
+        </div>
+
+        <div class="provider-example" id="config-openai" data-panel>
+          <h3>OpenAI</h3>
+          <div class="code-block"><div class="cb-header"><span class="cb-lang">json · ~/.odek/config.json</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div><pre><code>{
   &quot;provider&quot;: &quot;openai&quot;,
   &quot;model&quot;: &quot;gpt-5.6-luna&quot;,
   &quot;providers&quot;: {
@@ -385,12 +589,13 @@ odek version</code></pre>
     }
   }
 }</code></pre></div>
-        <p>Uses Odek’s built-in OpenAI provider and endpoint. The model is an example; change it to a supported model available to your API account.</p>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">env · ~/.odek/secrets.env</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>OPENAI_API_KEY=your-api-key-here</code></pre></div>
-      </div>
-      <div class="provider-example" id="config-openrouter" data-provider-panel>
-        <h3>OpenRouter</h3>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">json · ~/.odek/config.json</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>{
+          <p>Uses Odek’s built-in OpenAI provider and endpoint. Set <code>model</code> to any supported model on your account.</p>
+          <div class="code-block"><div class="cb-header"><span class="cb-lang">env · ~/.odek/secrets.env</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div><pre><code>OPENAI_API_KEY=your-api-key-here</code></pre></div>
+        </div>
+
+        <div class="provider-example" id="config-openrouter" data-panel>
+          <h3>OpenRouter</h3>
+          <div class="code-block"><div class="cb-header"><span class="cb-lang">json · ~/.odek/config.json</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div><pre><code>{
   &quot;provider&quot;: &quot;openrouter&quot;,
   &quot;model&quot;: &quot;openai/gpt-4o&quot;,
   &quot;providers&quot;: {
@@ -401,83 +606,70 @@ odek version</code></pre>
     }
   }
 }</code></pre></div>
-        <p>OpenRouter is a custom provider using the OpenAI format. Keep the <code>format</code> field and use a model ID with its publisher prefix. Choose a model that supports tool calling. <a href="https://openrouter.ai/docs/guides/community/openai-sdk" target="_blank" rel="noopener noreferrer">OpenRouter API guide ↗</a></p>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">env · ~/.odek/secrets.env</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>OPENROUTER_API_KEY=your-api-key-here</code></pre></div>
+          <p>Custom provider using the OpenAI wire format. Keep <code>format</code> and pick a model ID with tool-calling support. <a href="https://openrouter.ai/docs/guides/community/openai-sdk" target="_blank" rel="noopener noreferrer">OpenRouter API guide ↗</a></p>
+          <div class="code-block"><div class="cb-header"><span class="cb-lang">env · ~/.odek/secrets.env</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div><pre><code>OPENROUTER_API_KEY=your-api-key-here</code></pre></div>
+        </div>
       </div>
-      <p>Open <code>~/.odek/secrets.env</code> in your editor and add or update the selected key entry. Replace the placeholder with your actual key, preserve any other entries, then restrict file permissions:</p>
-<div class="code-block"><div class="cb-header"><span class="cb-lang">bash · file permissions</span><button type="button" class="cb-copy" data-copy>copy</button></div><pre><code>chmod 600 ~/.odek/secrets.env</code></pre></div>
-      <p class="meta">Provider settings belong in your global configuration. A project <code>./odek.json</code> cannot set providers, endpoints, or keys. The examples reference key variables explicitly, including <code>OPENROUTER_API_KEY</code> for the custom provider. More options: <a href="/PROVIDERS.md">PROVIDERS.md</a>.</p>
+
+      <p>Lock down file permissions on your secrets file:</p>
+      <div class="code-block">
+        <div class="cb-header"><span class="cb-lang">bash · permissions</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+        <pre><code>chmod 600 ~/.odek/secrets.env</code></pre>
+      </div>
+      <p class="meta">Provider settings belong strictly in global config. A project <code>./odek.json</code> cannot set providers, endpoints, or keys. Full reference: <a href="/PROVIDERS.md">PROVIDERS.md</a>.</p>
     </section>
 
     <section class="step" id="sandbox" aria-labelledby="sandbox-h">
       <h2 id="sandbox-h"><span class="mark">▸</span> <span class="n">03</span> · sandbox</h2>
-      <p>Tool execution runs inside an isolated Docker container by default for <code>odek run</code>, <code>odek continue</code>, <code>odek repl</code>, and <code>odek serve</code>. No Docker? Opt out before the first run:</p>
-
+      <p>Tool execution runs inside an isolated Docker container by default for <code>odek run</code>, <code>odek continue</code>, <code>odek repl</code>, and <code>odek serve</code>. No Docker? Opt out explicitly:</p>
       <div class="code-block">
-        <div class="cb-header">
-          <span class="cb-lang">▸ bash · opt-out</span>
-          <button type="button" class="cb-copy" data-copy>copy</button>
-        </div>
-        <pre><code>export ODEK_NO_SANDBOX=1     # add to ~/.zshrc / ~/.bashrc
+        <div class="cb-header"><span class="cb-lang">bash · opt-out</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+        <pre><code>export ODEK_NO_SANDBOX=1     # add to ~/.zshrc or ~/.bashrc
 # or per-run:
 odek run --no-sandbox "..."</code></pre>
       </div>
-
-      <p>Unsandboxed runs warn loudly. <code>ODEK_REQUIRE_SANDBOX=1</code> makes them fatal instead. Full model: <a href="/SANDBOXING.md">SANDBOXING.md</a>.</p>
+      <p>Unsandboxed runs warn loudly. Set <code>ODEK_REQUIRE_SANDBOX=1</code> to make missing Docker fatal. Full model: <a href="/SANDBOXING.md">SANDBOXING.md</a>.</p>
     </section>
 
     <section class="step" id="run" aria-labelledby="run-h">
       <h2 id="run-h"><span class="mark">▸</span> <span class="n">04</span> · first run</h2>
-      <p>You should see your configured model in the run header and a short ReAct trace: think → act → answer.</p>
+      <p>Run one-shot tasks, open the interactive REPL, or launch the embedded Web UI (binds <code>127.0.0.1:8080</code> and prints a token URL):</p>
 
-      <div class="code-block">
-        <div class="cb-header">
-          <span class="cb-lang">▸ bash · run</span>
-          <button type="button" class="cb-copy" data-copy>copy</button>
+      <div class="run-grid">
+        <div class="code-block">
+          <div class="cb-header"><span class="cb-lang">bash · single task</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+          <pre><code>odek run "List the Go files here and count total lines"</code></pre>
         </div>
-        <pre><code>odek run "List the Go files in this directory and count their total lines"</code></pre>
-      </div>
-      <p class="run-shape">
-        <span class="run-shape-k">illustration</span>
-        your model · think → act → answer
-        <span class="stream-cursor" aria-hidden="true"></span>
-      </p>
-
-      <div class="code-block">
-        <div class="cb-header">
-          <span class="cb-lang">▸ bash · repl</span>
-          <button type="button" class="cb-copy" data-copy>copy</button>
+        <div class="code-block">
+          <div class="cb-header"><span class="cb-lang">bash · interactive repl</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+          <pre><code>odek repl</code></pre>
         </div>
-        <pre><code>odek repl</code></pre>
       </div>
 
-      <p>Web UI — streams tokens, tools, and approvals. It binds <code>127.0.0.1:8080</code> and prints a <strong>token URL</strong>. Open that URL; a bare <code>http://127.0.0.1:8080</code> loads the chrome but cannot connect.</p>
-
       <div class="code-block">
-        <div class="cb-header">
-          <span class="cb-lang">▸ bash · serve</span>
-          <button type="button" class="cb-copy" data-copy>copy</button>
-        </div>
+        <div class="cb-header"><span class="cb-lang">bash · embedded web ui</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
         <pre><code>odek serve
 # → http://127.0.0.1:8080/?token=…</code></pre>
       </div>
-
     </section>
 
-    <section class="step opt" id="bodek" aria-labelledby="bodek-h">
-      <h2 id="bodek-h"><span class="mark">▸</span> optional · bodek</h2>
-      <p><a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek</a> is a Bubble Tea TUI over <code>odek serve</code> — live reasoning, tool steps, approvals, and sub-agent chips. The engine stays odek; bodek only renders the stream. For operators who want a terminal UI and can accept that extra dependency.</p>
-
-      <div class="code-block">
-        <div class="cb-header">
-          <span class="cb-lang">▸ bash · bodek</span>
-          <button type="button" class="cb-copy" data-copy>copy</button>
+    <section class="companion-card" id="bodek" aria-labelledby="bodek-h">
+      <div>
+        <p class="eyebrow">OPTIONAL COMPANION · TERMINAL UI</p>
+        <h2 id="bodek-h">Prefer a full terminal workspace?<br><span>Meet bodek.</span></h2>
+        <p><a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek</a> is a pure Bubble Tea TUI over <code>odek serve</code>—O(1) split-slice streaming viewport, 5 EMBER themes, inline approvals, mouse drag selection, and a 10-tab management drawer. Zero duplicated agent logic: the engine stays 100% odek.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">Explore bodek.21no.de <span aria-hidden="true">↗</span></a>
+          <a class="button secondary" href="https://github.com/BackendStack21/bodek/releases" target="_blank" rel="noopener noreferrer">Releases (macOS / Linux / Windows) <span aria-hidden="true">↗</span></a>
         </div>
-        <pre><code>bodek
-# spawns odek serve, or attach: bodek --url 'http://127.0.0.1:8080/?token=…'</code></pre>
       </div>
-
-      <p class="meta">Install and themes: <a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek.21no.de</a>. Prebuilt binaries on <a href="https://github.com/BackendStack21/bodek/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a> (Linux, macOS, Windows).</p>
+      <div class="code-block">
+        <div class="cb-header"><span class="cb-lang">bash · launch or attach</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+        <pre><code>curl -fsSL https://bodek.21no.de/install.sh | sh
+bodek
+# or attach:
+bodek --url 'http://127.0.0.1:8080/?token=…'</code></pre>
+      </div>
     </section>
 
     <section class="step" id="breaks" aria-labelledby="breaks-h">
@@ -494,75 +686,72 @@ odek run --no-sandbox "..."</code></pre>
             </tr>
             <tr>
               <td><code>failed to create sandbox container</code></td>
-              <td>No Docker. Use <code>--no-sandbox</code> or <code>export ODEK_NO_SANDBOX=1</code>.</td>
+              <td>No Docker daemon available. Use <code>--no-sandbox</code> or <code>export ODEK_NO_SANDBOX=1</code>.</td>
             </tr>
             <tr>
               <td>Auth errors / empty key</td>
-              <td>Check that your selected provider’s key is in <code>~/.odek/secrets.env</code> (mode 0600) and matches the variable referenced by <code>providers</code> in your global config. <code>./odek.json</code> cannot carry keys.</td>
+              <td>Check that your provider’s key is in <code>~/.odek/secrets.env</code> (mode 0600) and matches the variable in global config. Project <code>./odek.json</code> cannot carry keys.</td>
             </tr>
             <tr>
               <td><code>429</code> on sub-agent runs</td>
-              <td>z.ai throttles around 5 concurrent streams. Set top-level <code>max_concurrency</code> to <code>2</code> in <code>~/.odek/config.json</code>, or <code>ODEK_MAX_CONCURRENCY</code>.</td>
+              <td>Some providers throttle concurrent streams. Set top-level <code>max_concurrency</code> to <code>2</code> in <code>~/.odek/config.json</code>, or <code>ODEK_MAX_CONCURRENCY</code>.</td>
             </tr>
             <tr>
               <td>Slow first byte / timeout</td>
-              <td>GLM 5.3 reasoning is always on. Defaults are 300s; raise <code>llm.request_timeout_seconds</code> and <code>llm.stream_idle_timeout_seconds</code> if it is still silent.</td>
+              <td>Reasoning models can take longer before the first token. Raise <code>llm.request_timeout_seconds</code> and <code>llm.stream_idle_timeout_seconds</code> above the 300s default.</td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
 
-    <section class="step" id="next" aria-labelledby="next-h">
-      <h2 id="next-h"><span class="mark">▸</span> next</h2>
-      <p>The page is the short path. Depth lives in the docs.</p>
-      <ul class="next">
-        <li>
-          <a class="k" href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek</a>
-          <span class="v">optional TUI — Bubble Tea client for odek serve</span>
-        </li>
-        <li>
-          <a class="k" href="https://github.com/BackendStack21/odek/blob/main/GETTING_STARTED.md" target="_blank" rel="noopener noreferrer">full guide</a>
-          <span class="v">GETTING_STARTED — source install, bodek, GLM reference</span>
-        </li>
-        <li>
-          <a class="k" href="/CHEATSHEET.md">cheatsheet</a>
-          <span class="v">every command and flag, one page</span>
-        </li>
-        <li>
-          <a class="k" href="/CONFIG.md">config</a>
-          <span class="v">five-layer chain, every field</span>
-        </li>
-        <li>
-          <a class="k" href="/CLI.md">cli</a>
-          <span class="v">run, serve, telegram, schedule, upgrade</span>
-        </li>
-        <li>
-          <a class="k" href="/PROVIDERS.md">providers</a>
-          <span class="v">deepseek, openai, anthropic, gemini, zai, kimi</span>
-        </li>
-        <li>
-          <a class="k" href="/SANDBOXING.md">sandbox</a>
-          <span class="v">Docker isolation and the opt-out</span>
-        </li>
-        <li>
-          <a class="k" href="/SECURITY.md">security</a>
-          <span class="v">approvals, untrusted content, injection defenses</span>
-        </li>
-        <li>
-          <a class="k" href="/WEBUI.md">web ui</a>
-          <span class="v">odek serve — token URL, WebSocket, inspector</span>
-        </li>
+    <section class="docs-section" id="next" aria-labelledby="next-h">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">06 / REFERENCE</p>
+          <h2 id="next-h">Depth lives in the docs.</h2>
+        </div>
+        <p>Every doc below is served as raw Markdown directly from this site.</p>
+      </div>
+
+      <ul class="docs-grid">
+        <li><a href="https://github.com/BackendStack21/odek/blob/main/GETTING_STARTED.md" target="_blank" rel="noopener noreferrer"><strong>Getting Started ↗</strong><span>Zero to first task, source build, GLM reference</span></a></li>
+        <li><a href="/CHEATSHEET.md"><strong>Cheatsheet</strong><span>Every command and flag on one page</span></a></li>
+        <li><a href="/CLI.md"><strong>CLI Reference</strong><span>run, serve, telegram, schedule, upgrade, logs</span></a></li>
+        <li><a href="/CONFIG.md"><strong>Configuration</strong><span>Five-layer priority chain &amp; every field</span></a></li>
+        <li><a href="/PROVIDERS.md"><strong>Providers</strong><span>deepseek, openai, anthropic, gemini, zai, kimi</span></a></li>
+        <li><a href="/SANDBOXING.md"><strong>Sandboxing</strong><span>Docker isolation, volumes, compose networks</span></a></li>
+        <li><a href="/SECURITY.md"><strong>Security</strong><span>12 risk classes, taint spans, injection defenses</span></a></li>
+        <li><a href="/WEBUI.md"><strong>Web UI</strong><span>odek serve — token URL, WebSocket, inspector</span></a></li>
+        <li><a href="/PLANNING.md"><strong>Planning &amp; Checks</strong><span>Structured plans and engine-recorded outcomes</span></a></li>
+        <li><a href="/SUBAGENTS.md"><strong>Sub-Agents</strong><span>OS-process delegation, profiles, artifacts</span></a></li>
+        <li><a href="/MCP.md"><strong>MCP Integration</strong><span>Built-in MCP server &amp; hardened MCP client</span></a></li>
+        <li><a href="/EXTENSIONS.md"><strong>Extension Contract</strong><span>odek-extension/v1, budgets, odek.event/v1</span></a></li>
       </ul>
     </section>
-
   </main>
 
-  <footer>
-    <div class="wrap">
-      © 2024–2026 <a href="https://21no.de">21no.de</a> · MIT ·
-      <a href="https://github.com/BackendStack21/odek" target="_blank" rel="noopener noreferrer">GitHub</a> ·
-      <a href="/llms.txt">llms.txt</a>
+  <footer class="site-footer">
+    <div class="wrap footer-grid">
+      <div class="footer-brand">
+        <span class="brand">odek</span>
+        <p>Minimal autonomous Go ReAct agent runtime. One static binary, zero frameworks, MIT licensed.</p>
+        <p class="footer-copy">© 2024–2026 <a href="https://21no.de">21no.de</a></p>
+      </div>
+      <nav aria-label="Odek documentation">
+        <h4>Documentation</h4>
+        <a href="https://github.com/BackendStack21/odek" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+        <a href="https://github.com/BackendStack21/odek/releases" target="_blank" rel="noopener noreferrer">Releases &amp; Sigstore Bundles</a>
+        <a href="/SECURITY.md">Security Architecture</a>
+        <a href="/llms.txt">llms.txt</a>
+      </nav>
+      <nav aria-label="Ecosystem">
+        <h4>Ecosystem</h4>
+        <a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek.21no.de (Terminal UI)</a>
+        <a href="https://github.com/BackendStack21/bodek" target="_blank" rel="noopener noreferrer">Bodek on GitHub</a>
+        <a href="/API.md">Go SDK Reference</a>
+        <a href="https://21no.de">21no.de</a>
+      </nav>
     </div>
   </footer>
 

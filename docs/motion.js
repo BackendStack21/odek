@@ -1,39 +1,4 @@
-// Hero ReAct typewriter. Static text stays in the DOM for no-JS / reduced motion.
-(function () {
-  const line = document.querySelector('.react-line');
-  const out = line && line.querySelector('.rl-type');
-  if (!out) return;
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-
-  const phrase = 'think → act → answer';
-  const pauses = { 5: 280, 11: 280 }; // after "think", after "act"
-  const charMs = 70;
-  const holdMs = 1600;
-  const gapMs = 400;
-
-  function wait(ms) {
-    return new Promise((r) => setTimeout(r, ms));
-  }
-
-  async function type() {
-    line.classList.add('is-typing');
-    out.textContent = '';
-    for (let i = 0; i < phrase.length; i++) {
-      out.textContent = phrase.slice(0, i + 1);
-      await wait(charMs);
-      if (pauses[i + 1]) await wait(pauses[i + 1]);
-    }
-    line.classList.remove('is-typing');
-    await wait(holdMs);
-    out.textContent = '';
-    await wait(gapMs);
-    type();
-  }
-
-  type();
-})();
-
-// Current-step rail.
+// Current-step rail highlighter for the quick-start guide.
 (function () {
   const steps = Array.from(document.querySelectorAll('.step[id]'));
   const toc = Array.from(document.querySelectorAll('.toc a[href^="#"]'));
