@@ -1312,6 +1312,18 @@ func (s *Store) saveLockedOpts(sess *Session, lazyIndex, metaOnly bool) (err err
 			sess.Messages[i].ThinkingSignature = ""
 			sess.Messages[i].ThinkingProvider = ""
 		}
+		// OpenRouter's reasoning_details array carries signed/encrypted entries
+		// that must replay unmodified; validate/normalize first so malformed or
+		// empty/null values never break marshaling or replay, and drop the array
+		// if redaction touches either the folded reasoning text or any raw or
+		// JSON-decoded string inside the array.
+		if len(sess.Messages[i].ReasoningDetails) > 0 {
+			details := NormalizeReasoningDetails(sess.Messages[i].ReasoningDetails)
+			if len(details) > 0 && (sess.Messages[i].ReasoningContent != origReasoning || reasoningDetailsHasSecret(details)) {
+				details = nil
+			}
+			sess.Messages[i].ReasoningDetails = details
+		}
 		// Tool-call arguments are model-authored (shell commands, headers,
 		// file contents) and reach disk verbatim otherwise.
 		if len(sess.Messages[i].ToolCalls) > 0 {
@@ -2021,6 +2033,42 @@ func countUserTurns(messages []Message) int {
 		}
 	}
 	return count
+}
+
+// reasoningDetailsHasSecret reports whether raw contains any secret either in
+// its raw JSON encoding or in any decoded object key / string leaf (catching
+// JSON-escaped secrets like \u0026, \u003c, \", \\, \n). Fails closed on
+// decode error.
+func reasoningDetailsHasSecret(raw json.RawMessage) bool {
+	s := string(raw)
+	if redact.RedactSecrets(s) != s {
+		return true
+	}
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return true
+	}
+	return jsonValueHasSecret(decoded)
+}
+
+func jsonValueHasSecret(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return redact.RedactSecrets(x) != x
+	case []any:
+		for _, elem := range x {
+			if jsonValueHasSecret(elem) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, val := range x {
+			if redact.RedactSecrets(k) != k || jsonValueHasSecret(val) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // GetMessages returns the session's message slice. Nil-safe.

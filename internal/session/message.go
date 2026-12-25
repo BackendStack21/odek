@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -42,6 +43,9 @@ type Message struct {
 	// produced and signed them; they are replayed only to that format.
 	ThinkingBlocks   []ThinkingBlock `json:"thinking_blocks,omitempty"`
 	ThinkingProvider string          `json:"thinking_provider,omitempty"`
+	// ReasoningDetails preserves OpenRouter's opaque reasoning_details array
+	// verbatim for tool-loop replay on providers using Quirks.ReasoningObject.
+	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
 	CacheControl     *CacheControl   `json:"cache_control,omitempty"`
 }
 
@@ -99,6 +103,22 @@ func (t *ToolCall) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// NormalizeReasoningDetails validates raw as a non-empty JSON array and
+// returns a cloned copy. Malformed JSON, JSON null, empty arrays ("[]"), and
+// non-array values normalize to nil so neither persistence nor SDK replay sees
+// invalid or null reasoning_details.
+func NormalizeReasoningDetails(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' || !json.Valid(trimmed) {
+		return nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil || len(items) == 0 {
+		return nil
+	}
+	return append(json.RawMessage(nil), trimmed...)
+}
+
 // ToolName returns the function name for a tool-result row. v1 stored it
 // in Name; Gemini (and the SDK) need ToolName at the call boundary.
 func (m Message) ToolName() string {
@@ -129,6 +149,9 @@ func CloneMessages(msgs []Message) []Message {
 		}
 		if len(m.ThinkingBlocks) > 0 {
 			out[i].ThinkingBlocks = append([]ThinkingBlock(nil), m.ThinkingBlocks...)
+		}
+		if len(m.ReasoningDetails) > 0 {
+			out[i].ReasoningDetails = append(json.RawMessage(nil), m.ReasoningDetails...)
 		}
 		if m.CacheControl != nil {
 			cc := *m.CacheControl

@@ -1428,7 +1428,7 @@ Init flags:
 
 Run flags:
   --provider <id>      LLM provider (default: deepseek)
-                       Built-ins: deepseek, openai, anthropic, gemini, zai, kimi
+                       Built-ins: deepseek, openai, anthropic, gemini, zai, kimi, openrouter
   --model <name>       LLM model (default: deepseek-v4-flash)
   --base-url <url>     Override the selected provider's API endpoint
   --max-iter <n>       Max think->act cycles (default: 90)

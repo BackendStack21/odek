@@ -1474,7 +1474,7 @@ func subagentDepth() int {
 var providerKeyEnvNames = []string{
 	"ODEK_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY",
 	"ZAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-	"KIMI_API_KEY", "MOONSHOT_API_KEY",
+	"KIMI_API_KEY", "MOONSHOT_API_KEY", "OPENROUTER_API_KEY",
 }
 
 // childEnvWithout returns the current environment minus the named

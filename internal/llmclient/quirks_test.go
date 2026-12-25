@@ -1,18 +1,22 @@
 package llmclient
 
 import (
-	"slices"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync"
 	"testing"
 
 	sdk "github.com/BackendStack21/go-llm-sdk"
+	"github.com/BackendStack21/odek/internal/session"
 )
 
 func quirksEqual(got, want sdk.Quirks) bool {
-	return got.ThinkingObject == want.ThinkingObject &&
-		got.ReasoningEffort == want.ReasoningEffort &&
-		got.IncludeReasoning == want.IncludeReasoning &&
-		got.AnthropicVersion == want.AnthropicVersion &&
-		slices.Equal(got.ForceThinking, want.ForceThinking)
+	return reflect.DeepEqual(got, want)
 }
 
 func mustProvider(t *testing.T, s *sdk.SDK, id string) *sdk.Provider {
@@ -26,8 +30,7 @@ func mustProvider(t *testing.T, s *sdk.SDK, id string) *sdk.Provider {
 
 // Custom (non built-in) providers registered through NewSDK must receive
 // per-format default quirks. Zero quirks silently drop ChatRequest.Thinking
-// on OpenAI-format gateways (LiteLLM, OpenRouter, vLLM), so reasoning tokens
-// never come back.
+// on OpenAI-format gateways (LiteLLM, vLLM), so reasoning tokens never come back.
 func TestNewSDK_DefaultQuirksForCustomProviders(t *testing.T) {
 	s, err := NewSDK(Options{
 		Provider: "litellm",
@@ -47,9 +50,9 @@ func TestNewSDK_DefaultQuirksForCustomProviders(t *testing.T) {
 		t.Fatalf("NewSDK: %v", err)
 	}
 	for id, want := range map[string]sdk.Quirks{
-		// OpenAI-format gateways: ReasoningEffort alone is not enough —
-		// gateways in the OpenRouter family also need the explicit
-		// include_reasoning opt-in or they return no reasoning at all.
+		// OpenAI-format custom gateways: ReasoningEffort alone is not enough —
+		// gateways that require an explicit opt-in also need include_reasoning
+		// or they return no reasoning at all.
 		"litellm":   {ReasoningEffort: true, IncludeReasoning: true},
 		"my-anth":   {ThinkingObject: true, AnthropicVersion: "2023-06-01"},
 		"my-gem":    {},
@@ -71,10 +74,17 @@ func TestNewSDK_DefaultQuirksForCustomProviders(t *testing.T) {
 // deepseek/kimi/zai whose registry flags differ — those would change if
 // format defaults leaked onto built-ins.
 func TestNewSDK_BuiltInQuirksUntouched(t *testing.T) {
-	ids := []string{"openai", "deepseek", "zai", "kimi", "anthropic", "gemini"}
+	ids := []string{"openai", "deepseek", "zai", "kimi", "anthropic", "gemini", "openrouter"}
 	providers := make(map[string]ProviderOverride, len(ids))
 	for _, id := range ids {
 		providers[id] = ProviderOverride{APIKey: "k"}
+	}
+	// Existing configs that explicitly kept format/base_url on openrouter
+	// must still retain the built-in OpenRouter registry quirks.
+	providers["openrouter"] = ProviderOverride{
+		APIKey:  "k",
+		Format:  "openai",
+		BaseURL: "https://openrouter.ai/api/v1",
 	}
 	s, err := NewSDK(Options{
 		Provider:  "openai",
@@ -97,7 +107,7 @@ func TestNewSDK_BuiltInQuirksUntouched(t *testing.T) {
 
 func TestIsBuiltinProviderID_MatchesSDKRegistry(t *testing.T) {
 	fresh := sdk.New()
-	for _, id := range []string{"openai", "gemini", "deepseek", "zai", "kimi", "anthropic"} {
+	for _, id := range []string{"openai", "gemini", "deepseek", "zai", "kimi", "anthropic", "openrouter"} {
 		if _, err := fresh.Provider(id); err != nil {
 			t.Fatalf("SDK registry missing %s: %v", id, err)
 		}
@@ -105,10 +115,141 @@ func TestIsBuiltinProviderID_MatchesSDKRegistry(t *testing.T) {
 			t.Errorf("%s should be treated as built-in", id)
 		}
 	}
-	for _, id := range []string{"litellm", "legacy", "openrouter", "local"} {
+	for _, id := range []string{"litellm", "legacy", "local"} {
 		if isBuiltinProviderID(id) {
 			t.Errorf("%s must not be treated as built-in", id)
 		}
+	}
+}
+
+func TestOpenRouter_BuiltInReasoningDetailsRoundTrip(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		n := len(bodies)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			io.WriteString(w, `{"id":"c1","model":"anthropic/claude","choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_details":[{"type":"reasoning.text","text":"step one","signature":"sig-1234567890"}],"tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+			return
+		}
+		io.WriteString(w, `{"id":"c2","model":"anthropic/claude","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":3}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := Dial("openrouter", "anthropic/claude", "sk-or-test", srv.URL)
+	if err != nil {
+		t.Fatalf("Dial openrouter: %v", err)
+	}
+	c.Thinking = "medium"
+	msgs := []session.Message{{Role: "user", Content: "go"}}
+	res, err := c.Call(context.Background(), msgs, nil)
+	if err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	if !strings.Contains(string(res.ReasoningDetails), "sig-1234567890") {
+		t.Fatalf("ReasoningDetails = %s, want signature preserved", res.ReasoningDetails)
+	}
+	msgs = append(msgs, session.Message{
+		Role:             "assistant",
+		Content:          res.Content,
+		ReasoningContent: res.ReasoningContent,
+		ReasoningDetails: res.ReasoningDetails,
+		ToolCalls:        res.ToolCalls,
+	}, session.Message{Role: "tool", Name: "f", ToolCallID: res.ToolCalls[0].ID, Content: "42"})
+	if _, err := c.Call(context.Background(), msgs, nil); err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("requests = %d, want 2", len(bodies))
+	}
+	var firstReq map[string]any
+	if err := json.Unmarshal([]byte(bodies[0]), &firstReq); err != nil {
+		t.Fatalf("decode first request: %v", err)
+	}
+	if _, ok := firstReq["reasoning"]; !ok {
+		t.Fatalf("built-in openrouter request missing reasoning object: %s", bodies[0])
+	}
+	if _, ok := firstReq["include_reasoning"]; ok {
+		t.Fatalf("built-in openrouter must use reasoning object, not legacy include_reasoning: %s", bodies[0])
+	}
+	if !strings.Contains(bodies[1], `"reasoning_details"`) || !strings.Contains(bodies[1], "sig-1234567890") {
+		t.Fatalf("second request did not replay reasoning_details verbatim: %s", bodies[1])
+	}
+}
+
+func TestOpenRouter_AuxiliaryCallsFallbackOnMandatoryReasoning(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		var req map[string]any
+		_ = json.Unmarshal(b, &req)
+		if reasoning, ok := req["reasoning"].(map[string]any); ok && reasoning["effort"] == "none" {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled."}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"ok","model":"deepseek/deepseek-r1","choices":[{"index":0,"message":{"role":"assistant","content":"summary"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":4}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := Dial("openrouter", "deepseek/deepseek-r1", "sk-or-test", srv.URL)
+	if err != nil {
+		t.Fatalf("Dial openrouter: %v", err)
+	}
+	got, err := c.SimpleCall(context.Background(), "sys", "summarize")
+	if err != nil {
+		t.Fatalf("SimpleCall failed on mandatory-reasoning OpenRouter model: %v", err)
+	}
+	if got != "summary" {
+		t.Fatalf("SimpleCall = %q, want summary", got)
+	}
+	side, err := c.SideCall(context.Background(), []session.Message{{Role: "user", Content: "compact"}})
+	if err != nil {
+		t.Fatalf("SideCall failed on mandatory-reasoning OpenRouter model: %v", err)
+	}
+	if side == nil || side.Content != "summary" {
+		t.Fatalf("SideCall = %+v, want summary", side)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 4 {
+		t.Fatalf("requests = %d, want 4 (two initial disabled + two retries)", len(bodies))
+	}
+	for _, idx := range []int{1, 3} {
+		if strings.Contains(bodies[idx], `"reasoning"`) {
+			t.Fatalf("retry request %d should omit reasoning object: %s", idx, bodies[idx])
+		}
+	}
+}
+
+func TestToSDKMessages_NormalizesInvalidReasoningDetails(t *testing.T) {
+	_, msgs := toSDKMessagesFor([]session.Message{
+		{Role: "assistant", Content: "a", ReasoningDetails: json.RawMessage(`null`)},
+		{Role: "assistant", Content: "b", ReasoningDetails: json.RawMessage(`[]`)},
+		{Role: "assistant", Content: "c", ReasoningDetails: json.RawMessage(`{broken`)},
+		{Role: "assistant", Content: "d", ReasoningDetails: json.RawMessage(`[{"type":"reasoning.text","text":"ok"}]`)},
+	}, false, false, string(sdk.FormatOpenAI))
+	if len(msgs) != 4 {
+		t.Fatalf("len = %d, want 4", len(msgs))
+	}
+	for i := 0; i < 3; i++ {
+		if msgs[i].ReasoningDetails != nil {
+			t.Errorf("msgs[%d].ReasoningDetails = %s, want nil", i, msgs[i].ReasoningDetails)
+		}
+	}
+	if string(msgs[3].ReasoningDetails) != `[{"type":"reasoning.text","text":"ok"}]` {
+		t.Errorf("msgs[3].ReasoningDetails = %s", msgs[3].ReasoningDetails)
 	}
 }
 

@@ -15,6 +15,7 @@ All providers stream; the differences below are absorbed by the client and never
 | **DeepSeek** | final chunk, incl. cache hit/miss tokens | `reasoning_content` | cache metrics preserved |
 | **Anthropic** (compat endpoint) | final chunk | where exposed | |
 | **Kimi / Moonshot** | final chunk | on thinking variants | |
+| **OpenRouter** | final chunk | `reasoning_details` / `reasoning` | `reasoning_details` replayed verbatim in tool loops |
 | **Ollama / vLLM / LiteLLM / Groq / Together / Fireworks** | often absent | implementation-dependent | absent usage leaves token accounting at zero, same as the buffered path |
 
 ## Disabling

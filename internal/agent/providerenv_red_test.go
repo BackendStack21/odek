@@ -12,7 +12,8 @@ func TestRED_ProviderEnvKeyFallbackNonDefaultProvider(t *testing.T) {
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	t.Setenv("OPENAI_API_KEY", "sk-openai-env")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-anth-env")
-	for _, p := range []string{"openai", "anthropic"} {
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-env")
+	for _, p := range []string{"openai", "anthropic", "openrouter"} {
 		a, err := New(Config{Provider: p, Model: "m", NoProjectFile: true, MemoryDir: t.TempDir()})
 		if err != nil {
 			t.Fatalf("provider %s with its env key set: New failed: %v", p, err)
@@ -24,7 +25,8 @@ func TestRED_ProviderEnvKeyFallbackNonDefaultProvider(t *testing.T) {
 func TestProviderKeyEnv_Table(t *testing.T) {
 	for p, want := range map[string]string{
 		"deepseek": "DEEPSEEK_API_KEY", "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
-		"gemini": "GEMINI_API_KEY", "zai": "ZAI_API_KEY", "kimi": "KIMI_API_KEY", "legacy": "DEEPSEEK_API_KEY",
+		"gemini": "GEMINI_API_KEY", "zai": "ZAI_API_KEY", "kimi": "KIMI_API_KEY",
+		"openrouter": "OPENROUTER_API_KEY", "legacy": "DEEPSEEK_API_KEY",
 	} {
 		got := providerKeyEnv(p)
 		if len(got) == 0 || got[0] != want {

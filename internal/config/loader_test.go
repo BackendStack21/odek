@@ -22,7 +22,8 @@ func TestMain(m *testing.M) {
 			key == "DEEPSEEK_API_KEY" || key == "OPENAI_API_KEY" ||
 			key == "ZAI_API_KEY" || key == "ANTHROPIC_API_KEY" ||
 			key == "GEMINI_API_KEY" || key == "GOOGLE_API_KEY" ||
-			key == "KIMI_API_KEY" || key == "MOONSHOT_API_KEY" {
+			key == "KIMI_API_KEY" || key == "MOONSHOT_API_KEY" ||
+			key == "OPENROUTER_API_KEY" {
 			os.Unsetenv(key)
 		}
 	}
@@ -2290,5 +2291,26 @@ func TestLoadConfig_GeminiGoogleAPIKeyAlias(t *testing.T) {
 	}
 	if os.Getenv("GOOGLE_API_KEY") != "" {
 		t.Error("GOOGLE_API_KEY must be unset after LoadConfig")
+	}
+}
+
+func TestLoadConfig_OpenRouterEnvFillsSelectedKey(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Chdir(dir)
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-test-key")
+
+	cfg := LoadConfig(CLIFlags{Provider: "openrouter"})
+	if cfg.Provider != "openrouter" {
+		t.Fatalf("Provider = %q, want openrouter", cfg.Provider)
+	}
+	if cfg.APIKey != "sk-or-test-key" {
+		t.Errorf("APIKey = %q, want openrouter env key", cfg.APIKey)
+	}
+	if ov := cfg.Providers["openrouter"]; ov.APIKey != "sk-or-test-key" {
+		t.Errorf("providers.openrouter.api_key = %q", ov.APIKey)
+	}
+	if os.Getenv("OPENROUTER_API_KEY") != "" {
+		t.Error("OPENROUTER_API_KEY must be unset after LoadConfig")
 	}
 }

@@ -39,6 +39,15 @@ func TestInferProviderAndCanonicalBase(t *testing.T) {
 	if got := InferProvider("https://api.deepseek.com/v1"); got != "deepseek" {
 		t.Fatalf("infer deepseek: %q", got)
 	}
+	if got := InferProvider("https://openrouter.ai/api/v1"); got != "openrouter" {
+		t.Fatalf("infer openrouter: %q", got)
+	}
+	if got := InferProvider("https://notopenrouter.ai/v1"); got != "" {
+		t.Fatalf("spoofed openrouter host should be empty, got %q", got)
+	}
+	if got := InferProvider("http://localhost:4000/openrouter.ai/v1"); got != "" {
+		t.Fatalf("path containing openrouter.ai should be empty, got %q", got)
+	}
 	if got := InferProvider("http://localhost:11434/v1"); got != "" {
 		t.Fatalf("unknown host should be empty, got %q", got)
 	}

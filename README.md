@@ -71,7 +71,7 @@ Hard stop runaway tasks: `--max-runtime`, `--max-tool-calls`, `--max-input-token
 CLI and service activity is recorded in a local metadata-only `odek.log/v1` JSONL file (`~/.odek/runtime.log` by default). Query runs, failures, and delegated task trees with `odek logs`; prompts, answers, tool arguments, and results are excluded. This local log is separate from the `odek.event/v1` stream used by `--events-jsonl` and the Go `EventHandler`. [docs/LOGGING.md](docs/LOGGING.md)
 
 ### 🔌 LLM-Agnostic
-Multi-provider via [go-llm-sdk](https://github.com/BackendStack21/go-llm-sdk): DeepSeek, OpenAI, Anthropic, Gemini, Z.ai (GLM), Kimi, plus any OpenAI-compatible gateway. Provider id + model — no auto-thinking or auto-timeout from the model name. [docs/PROVIDERS.md](docs/PROVIDERS.md)
+Multi-provider via [go-llm-sdk](https://github.com/BackendStack21/go-llm-sdk): DeepSeek, OpenAI, Anthropic, Gemini, Z.ai (GLM), Kimi, OpenRouter, plus any OpenAI-compatible gateway. Provider id + model — no auto-thinking or auto-timeout from the model name. [docs/PROVIDERS.md](docs/PROVIDERS.md)
 
 ### 🌐 Web UI
 `odek serve` — browser-based agent with `@` resource completion (`@file.go`, `@sess:abc123`), **drag-and-drop file attachments**, WebSocket streaming, and a full IDE-style console. [docs/WEBUI.md](docs/WEBUI.md)
