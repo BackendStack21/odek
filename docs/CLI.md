@@ -53,7 +53,7 @@ Unknown flags are a **hard error** — they are never folded into the task text 
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--provider <id>` | string | `deepseek` | LLM provider registry id (`deepseek`, `openai`, `anthropic`, `gemini`, `zai`, `kimi`, or a custom id). See [Providers](PROVIDERS.md). |
+| `--provider <id>` | string | `deepseek` | LLM provider registry id (`deepseek`, `openai`, `anthropic`, `gemini`, `zai`, `kimi`, `openrouter`, or a custom id). See [Providers](PROVIDERS.md). |
 | `--model <name>` | string | `deepseek-v4-flash` | LLM model id. No auto-thinking / auto-timeout from the name. |
 | `--base-url <url>` | string | (SDK default for provider) | Override the **selected** provider's API endpoint |
 | `--max-iter <n>` | int | `90` | Max think→act cycles (a positive integer; `0` is an error) |

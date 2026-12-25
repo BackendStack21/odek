@@ -1137,7 +1137,7 @@ func stripOldReasoning(messages []session.Message, keep int) {
 		if messages[i].Role != "assistant" {
 			continue
 		}
-		if messages[i].ReasoningContent == "" && messages[i].ThinkingSignature == "" && len(messages[i].ThinkingBlocks) == 0 {
+		if messages[i].ReasoningContent == "" && messages[i].ThinkingSignature == "" && len(messages[i].ThinkingBlocks) == 0 && len(messages[i].ReasoningDetails) == 0 {
 			continue
 		}
 		if kept < keep {
@@ -1147,6 +1147,7 @@ func stripOldReasoning(messages []session.Message, keep int) {
 		messages[i].ReasoningContent = ""
 		messages[i].ThinkingSignature = ""
 		messages[i].ThinkingBlocks = nil
+		messages[i].ReasoningDetails = nil
 		messages[i].ThinkingProvider = ""
 	}
 }
@@ -1187,7 +1188,11 @@ func estimateMessages(messages []session.Message) int {
 	for _, m := range messages {
 		total += messageOverhead
 		total += estimateTokens(m.Content)
-		total += estimateTokens(m.ReasoningContent)
+		reasoningTokens := estimateTokens(m.ReasoningContent)
+		if detailsTokens := (len(m.ReasoningDetails) + 3) / 4; detailsTokens > reasoningTokens {
+			reasoningTokens = detailsTokens
+		}
+		total += reasoningTokens
 		total += estimateTokens(m.Name)
 		total += estimateTokens(m.ToolCallID)
 		for _, tc := range m.ToolCalls {
@@ -3278,6 +3283,7 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 					Role:             "assistant",
 					Content:          result.Content,
 					ReasoningContent: result.ReasoningContent,
+					ReasoningDetails: result.ReasoningDetails,
 				})
 				_, messages, err := e.budgetExceeded(ctx, messages, berr, i+1)
 				return result.Content, messages, err
@@ -3414,6 +3420,7 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 				Role:             "assistant",
 				Content:          result.Content,
 				ReasoningContent: result.ReasoningContent,
+				ReasoningDetails: result.ReasoningDetails,
 			})
 			e.emitIterationCompleted(i+1, 0)
 			e.emitMessagesPersist(messages)
@@ -3449,6 +3456,7 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 			ThinkingSignature: result.ThinkingSignature,
 			ThinkingBlocks:    result.ThinkingBlocks,
 			ThinkingProvider:  result.ThinkingProvider,
+			ReasoningDetails:  result.ReasoningDetails,
 			ToolCalls:         result.ToolCalls,
 		}
 

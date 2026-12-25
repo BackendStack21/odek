@@ -78,7 +78,7 @@
       "name": "Which LLM providers does odek support?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Built-in ids: deepseek (engine default), openai, anthropic, gemini, zai, kimi, plus any OpenAI-compatible endpoint such as OpenRouter."
+        "text": "Built-in ids: deepseek (engine default), openai, anthropic, gemini, zai, kimi, openrouter, plus any OpenAI-compatible endpoint."
       }
     },
     {
@@ -336,8 +336,8 @@
         <div class="arch-col">
           <p class="arch-label">MODELS &amp; TOOLS</p>
           <ul>
-            <li><strong>6 Built-in Providers</strong><span>DeepSeek, OpenAI, Anthropic, Gemini, z.ai, Kimi</span></li>
-            <li><strong>OpenAI-Compatible</strong><span>OpenRouter, local &amp; custom bases</span></li>
+            <li><strong>7 Built-in Providers</strong><span>DeepSeek, OpenAI, Anthropic, Gemini, z.ai, Kimi, OpenRouter</span></li>
+            <li><strong>OpenAI-Compatible</strong><span>LiteLLM, vLLM, local &amp; custom bases</span></li>
             <li><strong>35 Built-in Tools</strong><span>Shell, files, browser, vision, bg_*</span></li>
             <li><strong>Sub-Agents</strong><span>OS processes + 21 starter profiles</span></li>
             <li><strong>External MCP</strong><span>Per-server limits &amp; artifact refs</span></li>
@@ -417,7 +417,8 @@
         <a href="/PROVIDERS.md">Gemini</a>
         <a href="/PROVIDERS.md">z.ai</a>
         <a href="/PROVIDERS.md">Kimi</a>
-        <span class="prov-more">+ OpenRouter &amp; OpenAI-compatible endpoints</span>
+        <a href="/PROVIDERS.md">OpenRouter</a>
+        <span class="prov-more">+ OpenAI-compatible endpoints</span>
       </p>
     </div>
 
@@ -600,13 +601,11 @@ odek version</code></pre>
   &quot;model&quot;: &quot;openai/gpt-4o&quot;,
   &quot;providers&quot;: {
     &quot;openrouter&quot;: {
-      &quot;api_key&quot;: &quot;${OPENROUTER_API_KEY}&quot;,
-      &quot;format&quot;: &quot;openai&quot;,
-      &quot;base_url&quot;: &quot;https://openrouter.ai/api/v1&quot;
+      &quot;api_key&quot;: &quot;${OPENROUTER_API_KEY}&quot;
     }
   }
 }</code></pre></div>
-          <p>Custom provider using the OpenAI wire format. Keep <code>format</code> and pick a model ID with tool-calling support. <a href="https://openrouter.ai/docs/guides/community/openai-sdk" target="_blank" rel="noopener noreferrer">OpenRouter API guide ↗</a></p>
+          <p>Uses Odek’s built-in OpenRouter provider and endpoint. Pick a model ID with tool-calling support. <a href="https://openrouter.ai/docs/quickstart" target="_blank" rel="noopener noreferrer">OpenRouter API guide ↗</a></p>
           <div class="code-block"><div class="cb-header"><span class="cb-lang">env · ~/.odek/secrets.env</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div><pre><code>OPENROUTER_API_KEY=your-api-key-here</code></pre></div>
         </div>
       </div>
@@ -719,7 +718,7 @@ bodek --url 'http://127.0.0.1:8080/?token=…'</code></pre>
         <li><a href="/CHEATSHEET.md"><strong>Cheatsheet</strong><span>Every command and flag on one page</span></a></li>
         <li><a href="/CLI.md"><strong>CLI Reference</strong><span>run, serve, telegram, schedule, upgrade, logs</span></a></li>
         <li><a href="/CONFIG.md"><strong>Configuration</strong><span>Five-layer priority chain &amp; every field</span></a></li>
-        <li><a href="/PROVIDERS.md"><strong>Providers</strong><span>deepseek, openai, anthropic, gemini, zai, kimi</span></a></li>
+        <li><a href="/PROVIDERS.md"><strong>Providers</strong><span>deepseek, openai, anthropic, gemini, zai, kimi, openrouter</span></a></li>
         <li><a href="/SANDBOXING.md"><strong>Sandboxing</strong><span>Docker isolation, volumes, compose networks</span></a></li>
         <li><a href="/SECURITY.md"><strong>Security</strong><span>12 risk classes, taint spans, injection defenses</span></a></li>
         <li><a href="/WEBUI.md"><strong>Web UI</strong><span>odek serve — token URL, WebSocket, inspector</span></a></li>

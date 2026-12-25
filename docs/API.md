@@ -97,7 +97,7 @@ All configuration for an agent instance. Zero values fall back to sensible defau
 
 ```go
 type Config struct {
-    // go-llm-sdk registry id (deepseek, openai, anthropic, gemini, zai, kimi).
+    // go-llm-sdk registry id (deepseek, openai, anthropic, gemini, zai, kimi, openrouter).
     // Empty defaults to "deepseek".
     Provider string
 

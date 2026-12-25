@@ -70,7 +70,7 @@ type Config struct {
 	EventContext      events.Context
 
 	// Provider is the go-llm-sdk registry id (deepseek, openai, anthropic,
-	// gemini, zai, kimi, or a custom id from Providers). Empty defaults to
+	// gemini, zai, kimi, openrouter, or a custom id from Providers). Empty defaults to
 	// deepseek.
 	Provider string
 
@@ -477,6 +477,8 @@ func providerKeyEnv(provider string) []string {
 		return []string{"ZAI_API_KEY"}
 	case "kimi":
 		return []string{"KIMI_API_KEY", "MOONSHOT_API_KEY"}
+	case "openrouter":
+		return []string{"OPENROUTER_API_KEY"}
 	case "legacy":
 		return []string{"DEEPSEEK_API_KEY", "OPENAI_API_KEY"}
 	default:

@@ -7,7 +7,10 @@ package llmclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	neturl "net/url"
 	"strings"
 	"sync"
 	"time"
@@ -114,12 +117,12 @@ func NewSDK(opts Options) (*sdk.SDK, error) {
 		}
 		// Custom (non built-in) providers get per-format default quirks;
 		// with zero quirks the SDK silently drops ChatRequest.Thinking on
-		// OpenAI-format gateways (LiteLLM, OpenRouter, vLLM) and reasoning
-		// tokens never come back. The IncludeReasoning flag is the second
-		// half of that: gateways in the OpenRouter family also need the
-		// explicit include_reasoning opt-in on the wire before they emit
-		// reasoning. Built-ins keep their registry quirks (api.openai.com
-		// must not receive the gateway flag).
+		// OpenAI-format gateways (LiteLLM, vLLM) and reasoning tokens never
+		// come back. The IncludeReasoning flag is the second half of that:
+		// OpenAI-compatible gateways that require an explicit opt-in need
+		// include_reasoning before they emit reasoning. Built-ins keep their
+		// registry quirks (api.openai.com must not receive the gateway flag,
+		// and openrouter uses its built-in ReasoningObject + MaxCompletionTokens).
 		if !isBuiltinProviderID(id) {
 			format := sdk.Format(ov.Format)
 			if format == "" {
@@ -271,13 +274,14 @@ func (c *Client) IsAnthropic() bool {
 // SimpleCall is the memory/title helper: one buffered turn, no tools.
 func (c *Client) SimpleCall(ctx context.Context, systemPrompt, userPrompt string) (_ string, callErr error) {
 	defer func() { diagnostics.Report("llm", "simple_call", "", callErr) }()
-	res, err := c.Chat.Call(ctx, &sdk.ChatRequest{
+	req := &sdk.ChatRequest{
 		System:      []sdk.SystemBlock{{Text: systemPrompt}},
 		Messages:    []sdk.Message{{Role: sdk.RoleUser, Content: userPrompt}},
 		Thinking:    "disabled",
 		Temperature: temperatureForModel(c.Model(), c.Temperature),
 		MaxTokens:   c.MaxTokens,
-	})
+	}
+	res, err := c.callAuxiliary(ctx, req)
 	if err != nil {
 		return "", err
 	}
@@ -316,11 +320,30 @@ func (c *Client) SideCall(ctx context.Context, messages []session.Message) (_ *C
 		return nil, fmt.Errorf("llm: no client")
 	}
 	req := c.prepareSideCall(messages)
-	res, err := c.Chat.Call(ctx, req)
+	res, err := c.callAuxiliary(ctx, req)
 	if err != nil {
 		return c.mapResult(res), err
 	}
 	return c.mapResult(res), nil
+}
+
+// callAuxiliary runs an auxiliary call (SimpleCall / SideCall) that asks for
+// Thinking: "disabled". On providers speaking OpenRouter's reasoning protocol
+// (Quirks.ReasoningObject), "disabled" maps to reasoning.effort="none", which
+// mandatory-reasoning models reject with HTTP 400; retry once with Thinking
+// unset so the model can answer using its default reasoning setting.
+func (c *Client) callAuxiliary(ctx context.Context, req *sdk.ChatRequest) (*sdk.ChatResult, error) {
+	res, err := c.Chat.Call(ctx, req)
+	if err == nil || req == nil || req.Thinking != "disabled" || c.Provider == nil || !c.Provider.Config().Quirks.ReasoningObject {
+		return res, err
+	}
+	var apiErr *sdk.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || !strings.Contains(strings.ToLower(apiErr.Message), "reasoning") {
+		return res, err
+	}
+	retryReq := *req
+	retryReq.Thinking = ""
+	return c.Chat.Call(ctx, &retryReq)
 }
 
 // CallResult is the loop-facing result. Cache fields come from SDK Usage
@@ -333,6 +356,7 @@ type CallResult struct {
 	// order; ThinkingProvider is the API format that signed them.
 	ThinkingBlocks      []session.ThinkingBlock
 	ThinkingProvider    string
+	ReasoningDetails    json.RawMessage
 	ToolCalls           []session.ToolCall
 	InputTokens         int
 	OutputTokens        int
@@ -520,12 +544,17 @@ func toSDKMessagesFor(in []session.Message, cacheAnthropic, requireSignedThinkin
 				// and tool calls while dropping only unreplayable reasoning.
 				reasoningContent = ""
 			}
+			var reasoningDetails json.RawMessage
+			if len(m.ReasoningDetails) > 0 && (format == "" || format == string(sdk.FormatOpenAI)) {
+				reasoningDetails = session.NormalizeReasoningDetails(m.ReasoningDetails)
+			}
 			out = append(out, sdk.Message{
 				Role:              sdk.RoleAssistant,
 				Content:           m.Content,
 				ReasoningContent:  reasoningContent,
 				ThinkingSignature: signature,
 				ThinkingBlocks:    toSDKThinkingBlocks(blocks),
+				ReasoningDetails:  reasoningDetails,
 				ToolCalls:         toSDKToolCalls(m.ToolCalls),
 			})
 		case "tool":
@@ -635,6 +664,9 @@ func mapResult(res *sdk.ChatResult) *CallResult {
 	for _, tb := range res.ThinkingBlocks {
 		out.ThinkingBlocks = append(out.ThinkingBlocks, session.ThinkingBlock{Text: tb.Text, Signature: tb.Signature, Redacted: tb.Redacted})
 	}
+	if len(res.ReasoningDetails) > 0 {
+		out.ReasoningDetails = session.NormalizeReasoningDetails(res.ReasoningDetails)
+	}
 	for _, tc := range res.ToolCalls {
 		var st session.ToolCall
 		st.ID = tc.ID
@@ -690,11 +722,11 @@ func isBuiltinProviderID(id string) bool {
 // formatDefaultQuirks returns the safe default quirks for a wire format —
 // what every mainstream OpenAI-compatible gateway (and the official
 // Anthropic API) accepts. The OpenAI set includes the gateway reasoning
-// opt-in: mainstream gateways (LiteLLM, OpenRouter, vLLM) accept
+// opt-in: mainstream custom gateways (LiteLLM, vLLM) accept
 // include_reasoning and need it to return reasoning at all, while strict
 // gateways opt out per provider via include_reasoning=false (the SDK has
-// no learn-once fallback for this flag). Gemini needs none;
-// unknown formats are left alone.
+// no learn-once fallback for this flag). Built-ins like openrouter keep
+// their own registry quirks. Gemini needs none; unknown formats are left alone.
 func formatDefaultQuirks(f sdk.Format) (sdk.Quirks, bool) {
 	switch f {
 	case sdk.FormatOpenAI:
@@ -726,9 +758,20 @@ func InferProvider(baseURL string) string {
 		return "zai"
 	case strings.Contains(u, "api.moonshot.ai"):
 		return "kimi"
+	case isURLHost(baseURL, "openrouter.ai"):
+		return "openrouter"
 	default:
 		return ""
 	}
+}
+
+func isURLHost(rawURL, host string) bool {
+	u, err := neturl.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == host || strings.HasSuffix(h, "."+host)
 }
 
 // CanonicalBaseURL returns the URL to store on a built-in provider override.

@@ -3234,7 +3234,7 @@ func LoadConfig(cli CLIFlags) ResolvedConfig {
 		providers = map[string]FileProviderOverride{}
 		allocated = true
 	}
-	for _, id := range []string{resolved.Provider, "deepseek", "openai", "anthropic", "gemini", "zai", "kimi"} {
+	for _, id := range []string{resolved.Provider, "deepseek", "openai", "anthropic", "gemini", "zai", "kimi", "openrouter"} {
 		if id == "" {
 			continue
 		}
@@ -3271,7 +3271,7 @@ func LoadConfig(cli CLIFlags) ResolvedConfig {
 	for _, k := range []string{
 		"ODEK_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY",
 		"ZAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-		"KIMI_API_KEY", "MOONSHOT_API_KEY",
+		"KIMI_API_KEY", "MOONSHOT_API_KEY", "OPENROUTER_API_KEY",
 	} {
 		if v := os.Getenv(k); v != "" {
 			redact.RegisterSecret(v)
@@ -3349,6 +3349,8 @@ func providerAPIKeyEnv(id string) []string {
 		return []string{"ZAI_API_KEY"}
 	case "kimi":
 		return []string{"KIMI_API_KEY", "MOONSHOT_API_KEY"}
+	case "openrouter":
+		return []string{"OPENROUTER_API_KEY"}
 	case "legacy":
 		// v1 custom OpenAI-compatible endpoints used the DeepSeek leftovers.
 		return []string{"DEEPSEEK_API_KEY", "OPENAI_API_KEY"}

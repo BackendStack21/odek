@@ -24,6 +24,7 @@ const (
 	LearnResponses      = sdk.LearnResponses
 	LearnNoneEffort     = sdk.LearnNoneEffort
 	LearnDropStreamOpts = sdk.LearnDropStreamOpts
+	LearnThinkingOff    = sdk.LearnThinkingOff
 )
 
 // learnDetailMax is the clamp for provider-supplied text (message and
@@ -60,6 +61,8 @@ func LearnDetail(e LearnEvent) string {
 		detail = fmt.Sprintf("provider %q rejected reasoning_effort with tools; effort pinned to none", provider)
 	case LearnDropStreamOpts:
 		detail = fmt.Sprintf("provider %q rejected stream_options; field omitted", provider)
+	case LearnThinkingOff:
+		detail = fmt.Sprintf("provider %q rejected thinking=disabled for this model; fallback engaged", provider)
 	}
 	if e.Status != 0 {
 		detail += fmt.Sprintf(" (HTTP %d)", e.Status)

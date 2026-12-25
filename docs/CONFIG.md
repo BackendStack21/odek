@@ -212,7 +212,7 @@ Selected provider, then leftovers. After resolution, provider key env vars are *
 
 1. Explicit `api_key` / `providers.<id>.api_key` (after `${VAR}` expansion)
 2. `ODEK_API_KEY`
-3. The selected provider's env key (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `ZAI_API_KEY`, `KIMI_API_KEY`/`MOONSHOT_API_KEY`)
+3. The selected provider's env key (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `ZAI_API_KEY`, `KIMI_API_KEY`/`MOONSHOT_API_KEY`, `OPENROUTER_API_KEY`)
 4. DeepSeek-only leftover: `OPENAI_API_KEY` when `provider` is `deepseek`
 5. `legacy` (v1 unknown `base_url`): `DEEPSEEK_API_KEY` → `OPENAI_API_KEY`
 
@@ -307,7 +307,7 @@ Top-level execution knobs. Every one also exists as a CLI flag and an `ODEK_*` e
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `provider` | `deepseek` | go-llm-sdk registry id (`deepseek`, `openai`, `anthropic`, `gemini`, `zai`, `kimi`, or a custom id). See [Providers](PROVIDERS.md) |
+| `provider` | `deepseek` | go-llm-sdk registry id (`deepseek`, `openai`, `anthropic`, `gemini`, `zai`, `kimi`, `openrouter`, or a custom id). See [Providers](PROVIDERS.md) |
 | `providers` | `{}` | Per-id `api_key` / `base_url` / `format` overrides. `${VAR}` expands. Operator-only. `include_reasoning` (boolean, default `true` on OpenAI-format custom providers) opts a strict gateway out of the `include_reasoning` wire flag — the SDK has no automatic fallback for it |
 | `model` | `deepseek-v4-flash` | LLM model ID. No auto-thinking or auto-timeout from the name |
 | `base_url` | SDK default for `provider` | Selected-provider URL override (v1 alias). DeepSeek default is `https://api.deepseek.com` (no `/v1`) |

@@ -86,6 +86,7 @@ func (e *Engine) supersedeDraft(result *llmclient.CallResult, reason string, cyc
 		Role:             "assistant",
 		Content:          result.Content,
 		ReasoningContent: result.ReasoningContent,
+		ReasoningDetails: result.ReasoningDetails,
 		Superseded:       true,
 		SupersededReason: reason,
 	}

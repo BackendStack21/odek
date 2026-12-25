@@ -367,6 +367,7 @@ odek mcp --sandbox
 | `GEMINI_API_KEY` / `GOOGLE_API_KEY` | `providers.gemini` |
 | `ZAI_API_KEY` | `providers.zai` |
 | `KIMI_API_KEY` / `MOONSHOT_API_KEY` | `providers.kimi` |
+| `OPENROUTER_API_KEY` | `providers.openrouter` |
 
 ## Key Design Properties
 
