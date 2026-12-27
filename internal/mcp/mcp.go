@@ -1,6 +1,6 @@
 // Package mcp implements a Model Context Protocol server over stdio.
 //
-// This is a thin adapter over github.com/BackendStack21/go-mcp, which provides
+// This is a thin adapter over github.com/BackendStack21/go-mcp/v2, which provides
 // the core MCP protocol implementation. This package converts odek's tool
 // interface to go-mcp's Tool type and manages transport.
 //
@@ -28,8 +28,9 @@ import (
 	"io"
 	"os"
 	"sync/atomic"
+	"unicode/utf8"
 
-	"github.com/BackendStack21/go-mcp/gomcp"
+	"github.com/BackendStack21/go-mcp/v2/gomcp"
 )
 
 // ── Tool Adapter ───────────────────────────────────────────────────────
@@ -170,49 +171,74 @@ func (r *protocolReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// observe reads one inbound line ahead of go-mcp and decides whether it may
+// run a tool. It must read the line exactly as go-mcp does (UTF-8 only, keys
+// matched by case, last duplicate wins): otherwise a handshake that go-mcp
+// refuses could still unlock tools/call.
 func (s *protocolState) observe(line []byte) {
 	s.toolCallAllowed.Store(false)
-	var req struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id"`
-		Method  string          `json:"method"`
-		Params  struct {
-			Meta struct {
-				ProtocolVersion    string          `json:"io.modelcontextprotocol/protocolVersion"`
-				ClientCapabilities json.RawMessage `json:"io.modelcontextprotocol/clientCapabilities"`
-			} `json:"_meta"`
-		} `json:"params"`
-	}
-	if err := json.Unmarshal(line, &req); err != nil ||
-		req.JSONRPC != "2.0" || req.Method == "" {
+	if !utf8.Valid(line) {
 		return
 	}
-	if req.Method == "initialize" {
-		if validRequestID(req.ID) {
-			version := req.Params.Meta.ProtocolVersion
-			if version == "" || supportedProtocolVersion(version) {
-				s.legacyInitialized.Store(true)
-			}
+	req, reqOK := decodeObject(line)
+	params, paramsOK := decodeObject(req["params"])
+	meta, metaOK := decodeObject(params["_meta"])
+	if !reqOK || !paramsOK || !metaOK || decodeString(req["jsonrpc"]) != "2.0" {
+		return
+	}
+	rawVersion, declared := meta["io.modelcontextprotocol/protocolVersion"]
+	version := decodeString(rawVersion)
+
+	switch decodeString(req["method"]) {
+	case "initialize":
+		// 2026-07-28 has no handshake, so go-mcp refuses initialize there.
+		legacy := !declared ||
+			version != gomcp.ProtocolVersion20260728 && supportedProtocolVersion(version)
+		if legacy && validRequestID(req["id"]) {
+			s.legacyInitialized.Store(true)
 		}
-		return
+	case "tools/call":
+		if !declared {
+			s.toolCallAllowed.Store(s.legacyInitialized.Load())
+			return
+		}
+		var capabilities map[string]json.RawMessage
+		capabilitiesOK := json.Unmarshal(meta["io.modelcontextprotocol/clientCapabilities"], &capabilities) == nil &&
+			capabilities != nil
+		s.toolCallAllowed.Store(version == gomcp.ProtocolVersion20260728 && capabilitiesOK)
 	}
-	if req.Method != "tools/call" {
-		return
-	}
-	version := req.Params.Meta.ProtocolVersion
-	if version == "" {
-		s.toolCallAllowed.Store(s.legacyInitialized.Load())
-		return
-	}
-	var capabilities map[string]json.RawMessage
-	capabilitiesOK := json.Unmarshal(req.Params.Meta.ClientCapabilities, &capabilities) == nil &&
-		capabilities != nil
-	modern := version == gomcp.ProtocolVersion20260728 && capabilitiesOK
-	s.toolCallAllowed.Store(modern)
 }
 
-func validRequestID(raw json.RawMessage) bool {
+// decodeObject decodes a JSON object without folding key case, which decoding
+// into a struct would do. A missing or null value is an empty object, and so
+// is [], which some clients send for an empty map.
+func decodeObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 	if len(raw) == 0 {
+		return nil, true
+	}
+	if raw[0] == '[' {
+		var list []json.RawMessage
+		return nil, json.Unmarshal(raw, &list) == nil && len(list) == 0
+	}
+	var obj map[string]json.RawMessage
+	err := json.Unmarshal(raw, &obj)
+	return obj, err == nil
+}
+
+// decodeString returns "" for anything but a JSON string.
+func decodeString(raw json.RawMessage) string {
+	var v string
+	if json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	return v
+}
+
+// maxRequestIDBytes is go-mcp's limit; it refuses requests with a longer id.
+const maxRequestIDBytes = 1024
+
+func validRequestID(raw json.RawMessage) bool {
+	if len(raw) == 0 || len(raw) > maxRequestIDBytes {
 		return false
 	}
 	var id any
