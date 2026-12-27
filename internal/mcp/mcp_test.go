@@ -91,22 +91,34 @@ func TestServer_Initialize(t *testing.T) {
 	}
 }
 
-func TestServer_InitializeDefaultsToModernProtocol(t *testing.T) {
-	input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}` + "\n"
-	result, err := serverWithInput("v0.0.0-test", nil, input)
-	if err != nil {
-		t.Fatalf("server error: %v", err)
-	}
-	var resp struct {
-		Result struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal([]byte(result), &resp); err != nil {
-		t.Fatalf("unmarshal: %v\nraw: %s", err, result)
-	}
-	if resp.Result.ProtocolVersion != "2026-07-28" {
-		t.Errorf("protocol version = %q, want 2026-07-28", resp.Result.ProtocolVersion)
+// initialize echoes a legacy revision the client asks for. Anything else gets
+// the newest revision that still has a handshake: 2026-07-28 removed it.
+func TestServer_InitializeNegotiatesLegacyProtocol(t *testing.T) {
+	for _, tc := range []struct{ params, want string }{
+		{`{"protocolVersion":"2024-11-05"}`, "2024-11-05"},
+		{`{"protocolVersion":"2025-03-26"}`, "2025-03-26"},
+		{`{"protocolVersion":"2025-06-18"}`, "2025-06-18"},
+		{`{"protocolVersion":"2025-11-25"}`, "2025-11-25"},
+		{`{}`, "2025-11-25"},
+		{`{"protocolVersion":"2026-07-28"}`, "2025-11-25"},
+		{`{"protocolVersion":"1999-01-01"}`, "2025-11-25"},
+	} {
+		input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":` + tc.params + `}` + "\n"
+		result, err := serverWithInput("v0.0.0-test", nil, input)
+		if err != nil {
+			t.Fatalf("%s: server error: %v", tc.params, err)
+		}
+		var resp struct {
+			Result struct {
+				ProtocolVersion string `json:"protocolVersion"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(result), &resp); err != nil {
+			t.Fatalf("%s: unmarshal: %v\nraw: %s", tc.params, err, result)
+		}
+		if resp.Result.ProtocolVersion != tc.want {
+			t.Errorf("%s: protocol version = %q, want %q", tc.params, resp.Result.ProtocolVersion, tc.want)
+		}
 	}
 }
 
@@ -186,7 +198,7 @@ func TestServer_ToolsList(t *testing.T) {
 }
 
 func TestRED_Server_ModernToolsListMetadataAndOrder(t *testing.T) {
-	input := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}` + "\n"
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}` + "\n"
 	result, err := serverWithInput("v0.0.0-test", []NativeTool{
 		{Name: "zeta", Schema: map[string]any{"type": "object"}},
 		{Name: "alpha", Schema: map[string]any{"type": "object"}},
@@ -307,7 +319,7 @@ func TestServer_StatelessToolCallRequiresModernMetadata(t *testing.T) {
 		!strings.Contains(result, "protocol negotiation required") {
 		t.Fatalf("malformed stateless call was not rejected: %s", result)
 	}
-	if strings.Count(result, `"isError":true`) != 3 {
+	if strings.Count(result, `"isError":true`) != 1 || strings.Count(result, `"code":-32602`) != 2 {
 		t.Fatalf("all incomplete negotiation forms must be rejected: %s", result)
 	}
 }
@@ -384,8 +396,58 @@ func TestServer_LegacyInitializeDoesNotAuthorizeIncompleteModernCall(t *testing.
 	if invoked {
 		t.Fatal("legacy state authorized an incomplete modern tool call")
 	}
-	if !strings.Contains(result, "protocol negotiation required") {
+	if !strings.Contains(result, `"id":2,"error":{"code":-32602`) {
 		t.Fatalf("incomplete modern call was not rejected: %s", result)
+	}
+}
+
+// The gate parses each line on its own, so it must agree with go-mcp on which
+// handshakes count. One that go-mcp refuses must not unlock tools/call.
+func TestServer_RefusedNegotiationDoesNotAuthorizeToolCall(t *testing.T) {
+	const call = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"side_effect","arguments":{}}}`
+	for name, lines := range map[string][]string{
+		"modern version":                  {`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`, call},
+		"modern version and capabilities": {`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`, call},
+		"empty version":                   {`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":""}}}`, call},
+		"null version":                    {`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":null}}}`, call},
+		"method key case":                 {`{"jsonrpc":"2.0","id":1,"METHOD":"initialize","params":{}}`, call},
+		"id key case":                     {`{"jsonrpc":"2.0","ID":1,"method":"initialize","params":{}}`, call},
+		"invalid UTF-8":                   {`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"x":"` + "\xff" + `"}}`, call},
+		"oversized id":                    {`{"jsonrpc":"2.0","id":"` + strings.Repeat("x", 2000) + `","method":"initialize","params":{}}`, call},
+		"no handshake":                    {call},
+		"_meta key case":                  {`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"side_effect","arguments":{},"_META":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`},
+		"params key case":                 {`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"side_effect","arguments":{}},"PARAMS":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`},
+		"repeated params":                 {`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}},"params":{"name":"side_effect","arguments":{}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, invoked := runSideEffect(t, lines...)
+			if invoked {
+				t.Fatalf("tool ran without a negotiated protocol: %s", result)
+			}
+			if !strings.Contains(result, "protocol negotiation required") {
+				t.Fatalf("tools/call was not refused: %s", result)
+			}
+		})
+	}
+}
+
+// The counterpart: handshakes go-mcp accepts must keep working.
+func TestServer_AcceptedNegotiationAuthorizesToolCall(t *testing.T) {
+	const call = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"side_effect","arguments":{}}}`
+	for name, lines := range map[string][]string{
+		"version":         {`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, call},
+		"unknown version": {`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}`, call},
+		"no params":       {`{"jsonrpc":"2.0","id":"a","method":"initialize"}`, call},
+		"empty arrays":    {`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"_meta":[]}}`, call},
+		"legacy _meta":    {`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}`, call},
+		"unrelated _meta": {`{"jsonrpc":"2.0","id":1,"method":"initialize"}`, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"side_effect","_meta":{"progressToken":1}}}`},
+		"stateless":       {`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"side_effect","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if result, invoked := runSideEffect(t, lines...); !invoked {
+				t.Fatalf("negotiated tools/call did not run: %s", result)
+			}
+		})
 	}
 }
 
@@ -600,6 +662,24 @@ func TestServer_Ping(t *testing.T) {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────
+
+// runSideEffect feeds lines to a server with one tool and reports whether that
+// tool ran.
+func runSideEffect(t *testing.T, lines ...string) (result string, invoked bool) {
+	t.Helper()
+	result, err := serverWithInput("v0.0.0-test", []NativeTool{{
+		Name:   "side_effect",
+		Schema: map[string]any{"type": "object"},
+		CallFn: func(string) (string, error) {
+			invoked = true
+			return "ran", nil
+		},
+	}}, joinLines(lines...))
+	if err != nil {
+		t.Fatalf("server error: %v", err)
+	}
+	return result, invoked
+}
 
 func joinLines(lines ...string) string {
 	return strings.Join(lines, "\n") + "\n"

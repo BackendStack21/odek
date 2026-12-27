@@ -74,19 +74,22 @@ Same `DangerousConfig` as `odek run`. There is no TTY, so prompt-class operation
 
 ### Protocol
 
-Stdio JSON-RPC 2.0. Default version `2026-07-28`; also accepts `2025-11-25`, `2025-03-26`, and `2024-11-05`.
+Stdio JSON-RPC 2.0. Two generations of client are supported:
+
+- **`2026-07-28`** is stateless and has no handshake. Every request except the `server/discover` probe declares `io.modelcontextprotocol/protocolVersion` **and** `io.modelcontextprotocol/clientCapabilities` in `params._meta`; one that leaves out the capabilities gets `-32602`.
+- **Older clients** send `initialize`. odek echoes `2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25` when asked, and answers `2025-11-25` otherwise.
 
 | Method | Role |
 |--------|------|
 | `server/discover` | Stateless protocol / capability discovery |
-| `initialize` / `initialized` | Handshake (legacy clients) |
+| `initialize` / `initialized` | Handshake (older clients only; `-32601` for `2026-07-28`) |
 | `tools/list`, `tools/call` | Tool catalog and invocation |
-| `ping` | Health check (empty object) |
+| `ping` | Health check, empty object (older clients only; `-32601` for `2026-07-28`) |
 | `resources/*`, `prompts/*` | Compatibility; odek registers none, so lists are empty |
 
 Requests are capped at 10 MiB. Malformed JSON-RPC is rejected. Tool-handler panics return `tool handler panicked` with no panic value on the wire or stderr.
 
-A stateless modern `tools/call` must send protocol `2026-07-28` **and** client capabilities in `_meta`. Metadata-free calls are accepted only after a successful `initialize`.
+A `tools/call` without that metadata is accepted only after a successful `initialize`. Calling an unknown tool is a `-32602` error for `2026-07-28` clients and an `isError` result for older ones.
 
 ---
 
