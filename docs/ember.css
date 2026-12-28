@@ -188,6 +188,16 @@ code {
   padding: 1px 6px;
 }
 
+kbd {
+  font: 500 0.82em/1 var(--code);
+  padding: 0.18em 0.42em;
+  border: 1px solid var(--line-3);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  color: var(--amber-hi);
+  white-space: nowrap;
+}
+
 /* ── Sticky Glass Topbar ── */
 .topbar {
   position: sticky;
@@ -222,21 +232,6 @@ code {
 
 .brand:hover {
   color: var(--amber-hi);
-  text-decoration: none;
-}
-
-.sibling-pill {
-  font: 500 12px/1 var(--code);
-  color: var(--text-3);
-  background: var(--bg-2);
-  border: 1px solid var(--line-2);
-  border-radius: 999px;
-  padding: 6px 10px;
-}
-
-.sibling-pill:hover {
-  color: var(--amber-hi);
-  border-color: var(--amber-border);
   text-decoration: none;
 }
 
@@ -1118,34 +1113,11 @@ p {
   gap: 14px;
 }
 
+.run-grid + .meta {
+  margin-top: 18px;
+}
+
 .run-grid .code-block {
-  margin: 0;
-}
-
-/* ── Companion Bodek Spotlight ── */
-.companion-card {
-  max-width: 860px;
-  margin: 28px auto;
-  padding: 32px;
-  border-radius: var(--r-lg);
-  background: linear-gradient(135deg, rgba(255, 178, 36, 0.07), var(--bg-1) 55%);
-  border: 1px solid var(--amber-border);
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.9fr);
-  gap: 28px;
-  align-items: center;
-}
-
-.companion-card h2 {
-  font-size: clamp(24px, 3vw, 32px);
-  margin-bottom: 14px;
-}
-
-.companion-card .hero-actions {
-  margin: 20px 0 0;
-}
-
-.companion-card .code-block {
   margin: 0;
 }
 
@@ -1293,7 +1265,6 @@ td:first-child {
   .gallery-controls button,
   .provider-tabs button,
   .cb-copy,
-  .sibling-pill,
   .nav .nav-cta,
   .toc a,
   .step {
@@ -1336,9 +1307,6 @@ td:first-child {
   }
   .why-intro {
     position: static;
-  }
-  .companion-card {
-    grid-template-columns: 1fr;
   }
   .chrome-meta {
     display: none;
@@ -1404,8 +1372,5 @@ td:first-child {
   }
   td:first-child {
     white-space: normal;
-  }
-  .companion-card {
-    padding: 24px;
   }
 }

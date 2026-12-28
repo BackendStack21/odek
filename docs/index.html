@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#050507">
   <meta name="color-scheme" content="dark">
   <title>odek — Autonomous Go agent runtime in one static binary</title>
-  <meta name="description" content="A ReAct agent runtime in one static Go binary (~15 MB). 7 direct modules (8 total in go.sum), 35 built-in tools, Docker sandbox on by default, 12 risk classes, Sigstore-verified upgrades. MIT.">
+  <meta name="description" content="A ReAct agent runtime in one static Go binary (~20 MB). 8 direct modules (9 total in go.sum), 35 built-in tools, Docker sandbox on by default, 12 risk classes, Sigstore-verified upgrades. MIT.">
   <link rel="canonical" href="https://odek.21no.de/">
   <link rel="robots" href="/robots.txt">
   <link rel="sitemap" href="/sitemap.xml">
@@ -15,7 +15,7 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://odek.21no.de/">
   <meta property="og:title" content="odek — One static binary. Zero frameworks.">
-  <meta property="og:description" content="Autonomous Go ReAct agent runtime (~15 MB). Docker sandbox on by default, 12 risk classes, final-answer verification, embedded Web UI, and 7,800+ tests.">
+  <meta property="og:description" content="Autonomous Go ReAct agent runtime (~20 MB). Docker sandbox on by default, 12 risk classes, final-answer verification, a full-screen terminal interface, and 7,900+ tests.">
   <meta property="og:image" content="https://odek.21no.de/og-image.png">
   <meta property="og:image:secure_url" content="https://odek.21no.de/og-image.png">
   <meta property="og:image:type" content="image/png">
@@ -24,10 +24,10 @@
   <meta property="og:image:alt" content="odek — one static binary, zero frameworks: a Go autonomous agent runtime that is sandboxed, fail-closed unattended and injection-tested">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="odek — One static binary. Zero frameworks.">
-  <meta name="twitter:description" content="Autonomous Go ReAct agent runtime (~15 MB). Docker sandbox on by default, 12 risk classes, embedded Web UI, and Sigstore-verified upgrades.">
+  <meta name="twitter:description" content="Autonomous Go ReAct agent runtime (~20 MB). Docker sandbox on by default, 12 risk classes, a full-screen terminal interface, and Sigstore-verified upgrades.">
   <meta name="twitter:image" content="https://odek.21no.de/og-image.png">
   <meta name="twitter:image:alt" content="odek — one static binary, zero frameworks: a Go autonomous agent runtime that is sandboxed, fail-closed unattended and injection-tested">
-  <meta name="keywords" content="odek, Go, autonomous agent, ReAct, DeepSeek, GLM 5.3 Flash, z.ai, MCP, Docker sandbox, prompt injection, agent security, Sigstore, bodek">
+  <meta name="keywords" content="odek, Go, autonomous agent, ReAct, DeepSeek, GLM 5.3 Flash, z.ai, MCP, Docker sandbox, prompt injection, agent security, Sigstore, terminal UI, TUI, kTerminalUI">
   <meta name="robots" content="index, follow">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -42,7 +42,7 @@
   "name": "odek",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Linux, macOS",
-  "description": "A static Go binary (~15 MB) that runs an autonomous ReAct agent loop. Zero frameworks, 7 direct modules (8 total in go.sum), provider-agnostic, Docker sandbox on by default, fail-closed when unattended.",
+  "description": "A static Go binary (~20 MB) that runs an autonomous ReAct agent loop. Zero frameworks, 8 direct modules (9 total in go.sum), provider-agnostic, Docker sandbox on by default, fail-closed when unattended.",
   "url": "https://odek.21no.de",
   "downloadUrl": "https://github.com/BackendStack21/odek/releases",
   "license": "https://github.com/BackendStack21/odek/blob/main/LICENSE",
@@ -62,7 +62,7 @@
       "name": "What is odek?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "odek is a static Go binary (~15 MB) that runs an autonomous ReAct agent loop. Its dependency graph is 7 direct Go modules (8 total in go.sum). It is provider-agnostic and ships 35 built-in tools, parallel tool execution, persistent memory, an MCP server and client, a Docker sandbox (on by default), an embedded Web UI, a Telegram bot, and cron schedules — with zero frameworks and no Python venv."
+        "text": "odek is a static Go binary (~20 MB) that runs an autonomous ReAct agent loop. Its dependency graph is 8 direct Go modules (9 total in go.sum). It is provider-agnostic and ships 35 built-in tools, parallel tool execution, persistent memory, an MCP server and client, a Docker sandbox (on by default), a full-screen terminal interface that opens when you type odek, an embedded Web UI, a Telegram bot, and cron schedules — with zero frameworks and no Python venv."
       }
     },
     {
@@ -108,10 +108,9 @@
     <div class="wrap">
       <div class="brand-group">
         <a class="brand" href="#main" aria-label="Odek home">odek</a>
-        <a class="sibling-pill" href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">+ bodek TUI ↗</a>
       </div>
       <nav class="nav" aria-label="Primary">
-        <a href="#gallery">Web UI</a>
+        <a href="#gallery">Interface</a>
         <a href="#capabilities">Capabilities</a>
         <a href="#architecture">Architecture</a>
         <a href="#why-odek">Why Odek</a>
@@ -126,10 +125,10 @@
     <section class="hero" aria-label="Introduction">
       <p class="eyebrow">AUTONOMOUS AGENT RUNTIME · GO · MIT</p>
       <h1>One static binary.<br><span>Zero frameworks.</span></h1>
-      <p class="lede">Odek is a ReAct agent runtime in a single <span class="size">~15 MB</span> binary: it plans, runs tools in parallel inside a Docker sandbox, asks before risky commands, embeds its own Web UI, and keeps its entire <code>go.mod</code> to 7 direct modules.</p>
+      <p class="lede">Odek is a ReAct agent runtime in a single <span class="size">~20 MB</span> binary: it plans, runs tools in parallel inside a Docker sandbox, and asks before risky commands. Type <code>odek</code> and it opens in your terminal: no server, no browser, 8 direct modules in all.</p>
       <div class="hero-actions">
         <a class="button primary" href="#install">Get started <span aria-hidden="true">↗</span></a>
-        <a class="button secondary" href="#gallery">Explore the Web UI <span aria-hidden="true">↓</span></a>
+        <a class="button secondary" href="#gallery">See the interface <span aria-hidden="true">↓</span></a>
       </div>
       <div class="install-bar command" aria-label="One-line install command">
         <span class="prompt-glyph" aria-hidden="true">$</span>
@@ -141,22 +140,22 @@
         <i aria-hidden="true">/</i>
         <span>SHA-256 installer · Sigstore-verified <code>odek upgrade</code></span>
         <i aria-hidden="true">/</i>
-        <span>CLI, REPL, Web UI, Telegram, cron, MCP</span>
+        <span>Terminal UI, CLI, Web UI, Telegram, cron, MCP</span>
       </p>
     </section>
 
     <div class="posture-strip" aria-label="Odek verified engineering metrics">
       <article class="metric-card">
-        <strong>7 direct deps</strong>
-        <span>8 total in <code>go.sum</code>: three 21no.de libraries (LLM, MCP, vectors) and four <code>golang.org/x</code> packages (+1 indirect <code>x/text</code>).</span>
+        <strong>8 direct deps</strong>
+        <span>9 total in <code>go.sum</code>: four 21no.de libraries (LLM, MCP, vectors, terminal UI) and four <code>golang.org/x</code> packages (+1 indirect <code>x/text</code>).</span>
       </article>
       <article class="metric-card">
         <strong>12 risk classes</strong>
         <span>Syntax-parsed shell &amp; URL classifier. Unrecognized commands are denied, never guessed.</span>
       </article>
       <article class="metric-card">
-        <strong>7,800+ tests</strong>
-        <span>Plus 19 fuzz targets, regression-pinned <code>SECURITY.md</code> mitigations, <code>staticcheck</code>, and <code>govulncheck</code>.</span>
+        <strong>7,900+ tests</strong>
+        <span>Plus 22 fuzz targets, regression-pinned <code>SECURITY.md</code> mitigations, <code>staticcheck</code>, and <code>govulncheck</code>.</span>
       </article>
       <article class="metric-card">
         <strong>Sigstore + Docker</strong>
@@ -167,64 +166,64 @@
     <section class="gallery" id="gallery" aria-labelledby="gallery-h">
       <div class="section-head">
         <div>
-          <p class="eyebrow">01 / WEB UI · EMBEDDED IN THE BINARY</p>
-          <h2 id="gallery-h">No Node.<br>No build step.</h2>
+          <p class="eyebrow">01 / THE INTERFACE · TYPE ODEK</p>
+          <h2 id="gallery-h">No server.<br>No browser.</h2>
         </div>
-        <a class="section-link" href="/WEBUI.md">Explore Web UI docs ↗</a>
+        <a class="section-link" href="/TUI.md">Read the interface docs ↗</a>
       </div>
 
       <div class="gallery-frame">
         <div class="stage-chrome">
           <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-          <div class="gallery-controls" role="tablist" aria-label="Choose a Web UI view" hidden>
-            <button type="button" role="tab" id="gtab-results" aria-controls="view-results" aria-selected="true" tabindex="0" data-view="results">01 <span>Tool output</span></button>
-            <button type="button" role="tab" id="gtab-plan" aria-controls="view-plan" aria-selected="false" tabindex="-1" data-view="plan">02 <span>Plan &amp; checks</span></button>
-            <button type="button" role="tab" id="gtab-approval" aria-controls="view-approval" aria-selected="false" tabindex="-1" data-view="approval">03 <span>Approvals</span></button>
-            <button type="button" role="tab" id="gtab-agents" aria-controls="view-agents" aria-selected="false" tabindex="-1" data-view="agents">04 <span>Sub-agents</span></button>
-            <button type="button" role="tab" id="gtab-workspace" aria-controls="view-workspace" aria-selected="false" tabindex="-1" data-view="workspace">05 <span>New session</span></button>
-            <button type="button" role="tab" id="gtab-commands" aria-controls="view-commands" aria-selected="false" tabindex="-1" data-view="commands">06 <span>Palette</span></button>
+          <div class="gallery-controls" role="tablist" aria-label="Choose a view of the interface" hidden>
+            <button type="button" role="tab" id="gtab-turn" aria-controls="view-turn" aria-selected="true" tabindex="0" data-view="turn">01 <span>A task</span></button>
+            <button type="button" role="tab" id="gtab-approval" aria-controls="view-approval" aria-selected="false" tabindex="-1" data-view="approval">02 <span>Approvals</span></button>
+            <button type="button" role="tab" id="gtab-results" aria-controls="view-results" aria-selected="false" tabindex="-1" data-view="results">03 <span>Changes</span></button>
+            <button type="button" role="tab" id="gtab-image" aria-controls="view-image" aria-selected="false" tabindex="-1" data-view="image">04 <span>Images</span></button>
+            <button type="button" role="tab" id="gtab-agents" aria-controls="view-agents" aria-selected="false" tabindex="-1" data-view="agents">05 <span>Sub-agents</span></button>
+            <button type="button" role="tab" id="gtab-commands" aria-controls="view-commands" aria-selected="false" tabindex="-1" data-view="commands">06 <span>Commands</span></button>
           </div>
-          <span class="chrome-meta">127.0.0.1:8080 · go:embed</span>
+          <span class="chrome-meta">~/ledger · odek</span>
         </div>
 
         <div class="gallery-stage">
-          <figure id="view-results" data-gallery-view="results">
-            <a href="/gallery/results.png" target="_blank" rel="noopener" aria-label="Open full-size tool output screenshot"><img src="/gallery/results.png" width="1280" height="720" fetchpriority="high" alt="Odek Web UI with the session rail, a conversation, and the Deliverables inspector showing a diff with removed and added CSS lines."></a>
-            <figcaption><div><h3>Tool output, rendered.</h3><p>Every tool return is listed with its recorded outcome. Diffs, code, and terminal output open in the inspector: search, raw view, copy, save, and split diff.</p></div><a href="/gallery/results.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
-          </figure>
-          <figure id="view-plan" data-gallery-view="plan">
-            <a href="/gallery/plan.png" target="_blank" rel="noopener" aria-label="Open full-size plan screenshot"><img src="/gallery/plan.png" width="1280" height="720" loading="lazy" alt="The Overview inspector shows a three-step plan: two steps marked complete, verification in progress, each with Request verification and Related results actions."></a>
-            <figcaption><div><h3>Plan status is not proof.</h3><p>The Overview shows plan steps marked complete, labelled “verification requires evidence,” with links to the tool results recorded behind each step.</p></div><a href="/gallery/plan.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+          <figure id="view-turn" data-gallery-view="turn">
+            <a href="/gallery/tui-turn.png" target="_blank" rel="noopener" aria-label="Open full-size screenshot: a task"><img src="/gallery/tui-turn.png" width="1280" height="720" fetchpriority="high" alt="The odek terminal interface after a task: a list of finished steps, a table of two tests that pass now, and a status line with sandbox, model, effort and a context gauge."></a>
+            <figcaption><div><h3>From prompt to checked answer.</h3><p>Every step is one line: what ran, what you approved, how many lines changed. Open any of them for the full output. The bottom line always shows the sandbox, model, effort, and context used.</p></div><a href="/gallery/tui-turn.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
           </figure>
           <figure id="view-approval" data-gallery-view="approval">
-            <a href="/gallery/approval.png" target="_blank" rel="noopener" aria-label="Open full-size approval screenshot"><img src="/gallery/approval.png" width="1280" height="720" loading="lazy" alt="An approval card for a network_upload operation showing the full curl command, the risk class explanation, deny, allow-until-disconnect, and approve buttons, and a 300-second expiry."></a>
-            <figcaption><div><h3>The command, verbatim, before it runs.</h3><p>A risky command halts the run until you answer. The card displays the exact command, its risk class, and what that class permits. Unanswered requests expire.</p></div><a href="/gallery/approval.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+            <a href="/gallery/tui-approval.png" target="_blank" rel="noopener" aria-label="Open full-size screenshot: approvals"><img src="/gallery/tui-approval.png" width="1280" height="720" loading="lazy" alt="An approval for a network_upload command showing the full curl command, what the risk class permits, the time left, and the keys to approve once, trust, deny or decide later."></a>
+            <figcaption><div><h3>The command, verbatim, before it runs.</h3><p>A risky command halts the run until you answer. You see the exact command, its risk class, and where it runs. Keys typed before you could read it do not count, and an unanswered request is denied.</p></div><a href="/gallery/tui-approval.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+          </figure>
+          <figure id="view-results" data-gallery-view="results">
+            <a href="/gallery/tui-results.png" target="_blank" rel="noopener" aria-label="Open full-size screenshot: changes"><img src="/gallery/tui-results.png" width="1280" height="720" loading="lazy" alt="The Results page lists artifacts, changed files, checks and decisions on the left, and shows the diff of the selected file on the right."></a>
+            <figcaption><div><h3>Every change on the record.</h3><p>Files, checks, artifacts, and your own decisions in one place, each with its recorded outcome. Select a file to read its diff.</p></div><a href="/gallery/tui-results.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+          </figure>
+          <figure id="view-image" data-gallery-view="image">
+            <a href="/gallery/tui-image.png" target="_blank" rel="noopener" aria-label="Open full-size screenshot: images"><img src="/gallery/tui-image.png" width="1280" height="720" loading="lazy" alt="A preview of an attached invoice screenshot drawn in the terminal with coloured half blocks."></a>
+            <figcaption><div><h3>Images, in the terminal.</h3><p>Attach files with <code>/attach</code> or <kbd>@</kbd>, paste an image with <kbd>ctrl</kbd>+<kbd>v</kbd>, or take one with <code>/screenshot</code>. Look at what you send before you send it.</p></div><a href="/gallery/tui-image.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
           </figure>
           <figure id="view-agents" data-gallery-view="agents">
-            <a href="/gallery/agents.png" target="_blank" rel="noopener" aria-label="Open full-size sub-agents screenshot"><img src="/gallery/agents.png" width="1280" height="720" loading="lazy" alt="Three delegated sub-agents: two running and one finished, shown as cards in the conversation and as rows in the inspector with step, iteration, token, and last-tool details and stop buttons."></a>
-            <figcaption><div><h3>Sub-agents, one row each.</h3><p>Delegated tasks run in parallel as real OS processes. Each reports phase, step, tokens, and last tool; running children can be stopped individually.</p></div><a href="/gallery/agents.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
-          </figure>
-          <figure id="view-workspace" data-gallery-view="workspace">
-            <a href="/gallery/workspace.png" target="_blank" rel="noopener" aria-label="Open full-size new session screenshot"><img src="/gallery/workspace.png" width="1280" height="720" loading="lazy" alt="The new-session workspace with the session rail, suggested starting tasks, and a composer containing a task that references a docs file with @."></a>
-            <figcaption><div><h3>Start with a task.</h3><p>Type the task, reference files or past sessions with <code>@</code>, attach images or files, and pick the model and budgets under Run settings.</p></div><a href="/gallery/workspace.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+            <a href="/gallery/tui-agents.png" target="_blank" rel="noopener" aria-label="Open full-size screenshot: sub-agents"><img src="/gallery/tui-agents.png" width="1280" height="720" loading="lazy" alt="The Now page lists the session, a finished plan and three running sub-agents, with the details of the first one beside them."></a>
+            <figcaption><div><h3>Sub-agents, one row each.</h3><p>Delegated tasks run in parallel as real OS processes. Each reports its phase, step, and last tool; press <kbd>x</kbd> to stop one.</p></div><a href="/gallery/tui-agents.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
           </figure>
           <figure id="view-commands" data-gallery-view="commands">
-            <a href="/gallery/commands.png" target="_blank" rel="noopener" aria-label="Open full-size command palette screenshot"><img src="/gallery/commands.png" width="1280" height="720" loading="lazy" alt="The command palette over the workspace, listing sessions and commands such as export, theme, and keyboard shortcuts."></a>
-            <figcaption><div><h3>Command palette.</h3><p><code>⌘K</code> searches sessions, commands, models, and inspector views from one keyboard prompt.</p></div><a href="/gallery/commands.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
+            <a href="/gallery/tui-commands.png" target="_blank" rel="noopener" aria-label="Open full-size screenshot: commands"><img src="/gallery/tui-commands.png" width="1280" height="720" loading="lazy" alt="The command list above the prompt, with commands such as new, sessions, stop, retry, attach, paste, screenshot and model."></a>
+            <figcaption><div><h3>Everything, one key away.</h3><p><kbd>/</kbd> or <kbd>ctrl</kbd>+<kbd>p</kbd> finds every command: sessions, models, effort, memory, schedules, settings. No command needs a mouse.</p></div><a href="/gallery/tui-commands.png" target="_blank" rel="noopener">View full size ↗</a></figcaption>
           </figure>
         </div>
       </div>
 
-      <p class="gallery-note">Actual odek Web UI, captured from the bundled fixture with synthetic sessions — not a recorded agent run. Select any image for full size.</p>
+      <p class="gallery-note">The real odek binary in a real terminal, with a scripted model and a made-up project. Select any image for full size.</p>
 
       <div class="serve-launch">
         <div>
           <strong>Already have odek?</strong>
-          <span>The Web UI ships inside the binary. Start the server and open the printed token URL—or attach <a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek</a>.</span>
+          <span>Run <code>odek upgrade</code>, then type its name. The agent runs in the same process: no port to open, no token to guard. Prefer a browser? <a href="/WEBUI.md">The Web UI</a> is still inside.</span>
         </div>
         <div class="code-block">
           <div class="cb-header"><span class="cb-lang">terminal</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
-          <pre><code>odek serve</code></pre>
+          <pre><code>odek</code></pre>
         </div>
       </div>
     </section>
@@ -284,7 +283,7 @@
             <span class="card-tag">INTERFACES &amp; MCP</span>
             <span class="card-mono">stdio MCP · Telegram · cron</span>
           </div>
-          <h3>Run anywhere: CLI, Web UI, TUI, Telegram, or cron.</h3>
+          <h3>Run anywhere: terminal, CLI, Web UI, Telegram, or cron.</h3>
           <p>Expose odek as an MCP server (<code>odek mcp</code>) or connect external MCP servers with per-tool approval keys and artifact root bounds. Run autonomous schedules via native Vixie cron (<code>odek schedule</code>) or a fail-closed Telegram bot.</p>
           <a href="/MCP.md">Explore MCP &amp; surfaces ↗</a>
         </article>
@@ -314,16 +313,16 @@
         <div class="arch-col">
           <p class="arch-label">OPERATOR SURFACES</p>
           <ul>
+            <li><strong>Terminal interface</strong><span><code>odek</code> (in-process, no server)</span></li>
             <li><strong>CLI &amp; REPL</strong><span><code>odek run</code> · <code>odek repl</code></span></li>
             <li><strong>Embedded Web UI</strong><span><code>odek serve</code> (token URL)</span></li>
-            <li><strong><a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek TUI ↗</a></strong><span>Bubble Tea over WebSocket</span></li>
             <li><strong>Telegram &amp; Cron</strong><span><code>odek telegram</code> · <code>schedule</code></span></li>
             <li><strong>MCP Server / Go SDK</strong><span><code>odek mcp</code> · Go API</span></li>
           </ul>
         </div>
         <div class="arch-arrow" aria-hidden="true">→</div>
         <div class="arch-col core">
-          <p class="arch-label">ODEK BINARY (~15 MB)</p>
+          <p class="arch-label">ODEK BINARY (~20 MB)</p>
           <ul>
             <li><strong>ReAct Loop &amp; Plans</strong><span>Rolling compaction + verify pass</span></li>
             <li><strong>Danger Classifier</strong><span>12 classes + taint-span escalation</span></li>
@@ -359,9 +358,9 @@
           <span class="why-number" aria-hidden="true">01</span>
           <div>
             <p class="eyebrow">WHY FEWER DEPENDENCIES?</p>
-            <h3>7 direct modules.<br><span>8 total in go.sum.</span></h3>
-            <p>No web framework, no CLI framework, no sprawling dependency tree. The HTTP server, WebSocket framing, cron parser, Sigstore verifier, and terminal line editor are built on Go’s standard library plus odek’s own code. The Web UI is embedded with <code>go:embed</code>.</p>
-            <p class="why-detail">Three direct modules (go-llm-sdk, go-mcp, go-vector) come from the same organization as odek; the other four are <code>golang.org/x</code> (plus indirect <code>golang.org/x/text</code>). Fewer modules to review is not the same as no review.</p>
+            <h3>8 direct modules.<br><span>9 total in go.sum.</span></h3>
+            <p>No web framework, no CLI framework, no third-party TUI framework. The HTTP server, WebSocket framing, cron parser, and Sigstore verifier are built on Go’s standard library plus odek’s own code. The terminal interface draws with <a href="https://github.com/BackendStack21/kTerminalUI" target="_blank" rel="noopener noreferrer">kTerminalUI</a>, our own library.</p>
+            <p class="why-detail">Four direct modules (go-llm-sdk, go-mcp, go-vector, kTerminalUI) come from the same organization as odek; the other four are <code>golang.org/x</code> (plus indirect <code>golang.org/x/text</code>). Fewer modules to review is not the same as no review.</p>
             <a href="https://github.com/BackendStack21/odek/blob/main/go.mod" target="_blank" rel="noopener noreferrer">Inspect go.mod yourself ↗</a>
           </div>
         </li>
@@ -390,7 +389,7 @@
           <div>
             <p class="eyebrow">WHY OPEN SOURCE?</p>
             <h3>Every documented defense<br><span>has a regression test.</span></h3>
-            <p>MIT-licensed Go. <code>security_report_validation_test.go</code> pins each mitigation listed in SECURITY.md, and 19 fuzz targets exercise classifier invariants such as “a harmless prefix never lowers a verdict.” Releases publish <code>checksums.txt</code> plus Sigstore bundles verified by <code>odek upgrade</code>.</p>
+            <p>MIT-licensed Go. <code>security_report_validation_test.go</code> pins each mitigation listed in SECURITY.md, and 22 fuzz targets exercise classifier invariants such as “a harmless prefix never lowers a verdict.” Releases publish <code>checksums.txt</code> plus Sigstore bundles verified by <code>odek upgrade</code>.</p>
             <p class="why-detail">Tested is not certified. Auditable means you can read the implementation, not that someone else already has.</p>
             <a href="https://github.com/BackendStack21/odek" target="_blank" rel="noopener noreferrer">Read what you run ↗</a>
           </div>
@@ -445,7 +444,7 @@
           <tbody>
             <tr>
               <td>macOS or Linux</td>
-              <td>Prebuilt binaries for amd64 and arm64. Windows: build with Go from source.</td>
+              <td>Prebuilt binaries for amd64 and arm64. On Windows, use WSL.</td>
             </tr>
             <tr>
               <td>A provider API key</td>
@@ -620,19 +619,24 @@ odek version</code></pre>
 
     <section class="step" id="sandbox" aria-labelledby="sandbox-h">
       <h2 id="sandbox-h"><span class="mark">▸</span> <span class="n">03</span> · sandbox</h2>
-      <p>Tool execution runs inside an isolated Docker container by default for <code>odek run</code>, <code>odek continue</code>, <code>odek repl</code>, and <code>odek serve</code>. No Docker? Opt out explicitly:</p>
+      <p>Tool execution runs inside an isolated Docker container by default for <code>odek</code>, <code>odek run</code>, <code>odek continue</code>, <code>odek repl</code>, and <code>odek serve</code>. No Docker? Opt out explicitly:</p>
       <div class="code-block">
         <div class="cb-header"><span class="cb-lang">bash · opt-out</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
         <pre><code>export ODEK_NO_SANDBOX=1     # add to ~/.zshrc or ~/.bashrc
-# or per-run:
-odek run --no-sandbox "..."</code></pre>
+# or once:
+odek --no-sandbox</code></pre>
       </div>
       <p>Unsandboxed runs warn loudly. Set <code>ODEK_REQUIRE_SANDBOX=1</code> to make missing Docker fatal. Full model: <a href="/SANDBOXING.md">SANDBOXING.md</a>.</p>
     </section>
 
     <section class="step" id="run" aria-labelledby="run-h">
       <h2 id="run-h"><span class="mark">▸</span> <span class="n">04</span> · first run</h2>
-      <p>Run one-shot tasks, open the interactive REPL, or launch the embedded Web UI (binds <code>127.0.0.1:8080</code> and prints a token URL):</p>
+      <p>Go to your project and type <code>odek</code>. Say what you want, name files with <code>@</code>, and press <kbd>enter</kbd>:</p>
+      <div class="code-block">
+        <div class="cb-header"><span class="cb-lang">bash · terminal interface</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+        <pre><code>odek</code></pre>
+      </div>
+      <p>For scripts, run one task and exit. For a browser, start the Web UI: it binds <code>127.0.0.1:8080</code> and prints a token URL.</p>
 
       <div class="run-grid">
         <div class="code-block">
@@ -640,35 +644,11 @@ odek run --no-sandbox "..."</code></pre>
           <pre><code>odek run "List the Go files here and count total lines"</code></pre>
         </div>
         <div class="code-block">
-          <div class="cb-header"><span class="cb-lang">bash · interactive repl</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
-          <pre><code>odek repl</code></pre>
+          <div class="cb-header"><span class="cb-lang">bash · embedded web ui</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
+          <pre><code>odek serve</code></pre>
         </div>
       </div>
-
-      <div class="code-block">
-        <div class="cb-header"><span class="cb-lang">bash · embedded web ui</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
-        <pre><code>odek serve
-# → http://127.0.0.1:8080/?token=…</code></pre>
-      </div>
-    </section>
-
-    <section class="companion-card" id="bodek" aria-labelledby="bodek-h">
-      <div>
-        <p class="eyebrow">OPTIONAL COMPANION · TERMINAL UI</p>
-        <h2 id="bodek-h">Prefer a full terminal workspace?<br><span>Meet bodek.</span></h2>
-        <p><a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek</a> is a pure Bubble Tea TUI over <code>odek serve</code>—O(1) split-slice streaming viewport, 5 EMBER themes, inline approvals, mouse drag selection, and a 10-tab management drawer. Zero duplicated agent logic: the engine stays 100% odek.</p>
-        <div class="hero-actions">
-          <a class="button primary" href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">Explore bodek.21no.de <span aria-hidden="true">↗</span></a>
-          <a class="button secondary" href="https://github.com/BackendStack21/bodek/releases" target="_blank" rel="noopener noreferrer">Releases (macOS / Linux / Windows) <span aria-hidden="true">↗</span></a>
-        </div>
-      </div>
-      <div class="code-block">
-        <div class="cb-header"><span class="cb-lang">bash · launch or attach</span><button type="button" class="cb-copy" data-copy hidden>copy</button></div>
-        <pre><code>curl -fsSL https://bodek.21no.de/install.sh | sh
-bodek
-# or attach:
-bodek --url 'http://127.0.0.1:8080/?token=…'</code></pre>
-      </div>
+      <p class="meta" id="bodek">Using <a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek</a>? It is our earlier terminal client, from before odek had an interface of its own. It still works over <code>odek serve</code>; for new setups, start with <code>odek</code>.</p>
     </section>
 
     <section class="step" id="breaks" aria-labelledby="breaks-h">
@@ -715,6 +695,7 @@ bodek --url 'http://127.0.0.1:8080/?token=…'</code></pre>
 
       <ul class="docs-grid">
         <li><a href="https://github.com/BackendStack21/odek/blob/main/GETTING_STARTED.md" target="_blank" rel="noopener noreferrer"><strong>Getting Started ↗</strong><span>Zero to first task, source build, GLM reference</span></a></li>
+        <li><a href="/TUI.md"><strong>Terminal Interface</strong><span>odek — keys, commands, files, images, approvals</span></a></li>
         <li><a href="/CHEATSHEET.md"><strong>Cheatsheet</strong><span>Every command and flag on one page</span></a></li>
         <li><a href="/CLI.md"><strong>CLI Reference</strong><span>run, serve, telegram, schedule, upgrade, logs</span></a></li>
         <li><a href="/CONFIG.md"><strong>Configuration</strong><span>Five-layer priority chain &amp; every field</span></a></li>
@@ -746,8 +727,8 @@ bodek --url 'http://127.0.0.1:8080/?token=…'</code></pre>
       </nav>
       <nav aria-label="Ecosystem">
         <h4>Ecosystem</h4>
-        <a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek.21no.de (Terminal UI)</a>
-        <a href="https://github.com/BackendStack21/bodek" target="_blank" rel="noopener noreferrer">Bodek on GitHub</a>
+        <a href="https://github.com/BackendStack21/kTerminalUI" target="_blank" rel="noopener noreferrer">kTerminalUI (Go library)</a>
+        <a href="https://bodek.21no.de" target="_blank" rel="noopener noreferrer">bodek (earlier client)</a>
         <a href="/API.md">Go SDK Reference</a>
         <a href="https://21no.de">21no.de</a>
       </nav>
