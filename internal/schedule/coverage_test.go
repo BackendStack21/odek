@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BackendStack21/odek/internal/permtest"
 )
 
 // This file targets the error-handling and edge-case branches that the main
@@ -92,6 +94,7 @@ func TestLoadState_Error(t *testing.T) {
 // fails, exercising the save error path.
 func makeReadOnly(t *testing.T, dir string) func() {
 	t.Helper()
+	permtest.Enforce(t)
 	if err := os.Chmod(dir, 0500); err != nil {
 		t.Fatalf("chmod %s: %v", dir, err)
 	}
@@ -201,6 +204,7 @@ func TestWriteJSONAtomic_Errors(t *testing.T) {
 	if err := os.Mkdir(wdir, 0755); err != nil {
 		t.Fatal(err)
 	}
+	permtest.Enforce(t)
 	if err := os.Chmod(wdir, 0500); err != nil {
 		t.Fatal(err)
 	}

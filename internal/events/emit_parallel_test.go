@@ -3,44 +3,50 @@ package events
 import (
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/BackendStack21/odek/internal/redact"
 )
 
 // Redaction of large payloads must not run under the emitter mutex, so
-// concurrent emitters scale across cores.
+// concurrent emitters scale across cores. An emitter is held up at the mutex
+// here. A secret that is registered only then comes too late for it, unless
+// redaction has yet to run.
 func TestRED_Events_RedactionRunsOutsideLock(t *testing.T) {
-	if runtime.GOMAXPROCS(0) < 4 {
-		t.Skip("needs >= 4 CPUs")
-	}
-	payload := strings.Repeat("abc sk-0123456789abcdef0123456789abcdef text ", 4000)
-	mk := func() Event {
-		return Event{Type: TypeToolCallCompleted, Data: map[string]any{"out": payload}}
-	}
-	handler, _ := collect()
+	const early, late = "sk-0123456789abcdef0123456789abcdef", "registered-while-the-emitter-waits"
+	t.Cleanup(redact.ResetSecrets)
+	handler, got := collect()
 	e := NewEmitter(handler, "run")
-	defer e.Close()
 
-	const n = 8
-	start := time.Now()
-	for i := 0; i < n; i++ {
-		e.Emit(mk())
+	e.mu.RLock()
+	emitted := make(chan struct{})
+	go func() {
+		defer close(emitted)
+		e.Emit(Event{Type: TypeToolCallCompleted, Data: map[string]any{"out": early + " " + late}})
+	}()
+	// There are no new readers as soon as a writer waits.
+	for deadline := time.Now().Add(30 * time.Second); e.mu.TryRLock(); runtime.Gosched() {
+		e.mu.RUnlock()
+		if time.Now().After(deadline) {
+			e.mu.RUnlock()
+			t.Fatal("Emit does not get to the mutex")
+		}
 	}
-	serial := time.Since(start)
+	redact.RegisterSecret(late)
+	e.mu.RUnlock()
+	<-emitted
+	e.Close()
 
-	start = time.Now()
-	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			e.Emit(mk())
-		}()
+	events := got()
+	if len(events) != 1 {
+		t.Fatalf("%d events, want 1", len(events))
 	}
-	wg.Wait()
-	parallel := time.Since(start)
-	if parallel > serial*3/4 {
-		t.Fatalf("concurrent Emit did not scale: serial=%v parallel=%v", serial, parallel)
+	out, _ := events[0].Data["out"].(string)
+	if strings.Contains(out, early) {
+		t.Errorf("not redacted: %q", out)
+	}
+	if !strings.Contains(out, late) {
+		t.Errorf("redacted under the mutex: %q", out)
 	}
 }
