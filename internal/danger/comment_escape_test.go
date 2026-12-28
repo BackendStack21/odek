@@ -68,7 +68,8 @@ func TestSafeRunsNothingElse(t *testing.T) {
 	pieces := []string{
 		"echo", "echo a", "curl https://x", "curl https://x", "curl https://x", "#", "#", "# ", "\\", "\\ ", "\\\t", "\\;", "\\#", "\\'", "\\\"", "\\\\", "\\\n",
 		"'", "'", "\"", "\"", "''", "\"\"", "$'", "\n", "\n", ";", "&&", "||", "|", "&", "(", ")", "{ ", ";}", "`", "$(", "$((", "))", "1", "a", "\t",
-		"<<E", "\nE\n", "<<'E'", ":", "\r", "true", "${a}", "${a#", "}", "$#", "[[ ", "]]",
+		"<<E", "\nE\n", "<<'E'", ":", "\r", "true", "$(echo ", "`echo : ", ">/dev/null", ">&2", "$(true) ", "${a}", "${a#", "}", "$#", "[[ ", "]]",
+		"${a:-", "${a# ", "\"${a#", "\"${a:-", "${#a}", "$[", "]", "((", "`: ", "`echo", "${IFS}", "{a,", ",#}", "{", "$((1", "eval ", "sh -c ",
 	}
 	limit := 3 * time.Second
 	if d, err := time.ParseDuration(os.Getenv("DANGER_ORACLE")); err == nil {
@@ -104,5 +105,74 @@ func TestSafeRunsNothingElse(t *testing.T) {
 	}
 	if tried == 0 {
 		t.Error("no command was tried")
+	}
+}
+
+// A # inside ${ } is text, a backtick body ends at the next backtick whatever
+// is in between, and dash knows no $[ ].
+func TestCommentsInsideExpansions(t *testing.T) {
+	for _, c := range []string{
+		"echo ${a:- #} ; curl https://x",
+		"echo ${a# #} ; curl https://x",
+		"echo ${a:- ${b:- #}} ; curl https://x",
+		"echo \"${a:-\"x # \"}\" ; curl https://x",
+		"echo \"${a#'\"'}\" ; curl https://x\n: \"'\"",
+		"echo `echo \\\\ # ; curl https://x`",
+		"echo `: # x` ; curl https://x",
+		"echo `# a \\\ncurl https://x`",
+		"echo $(echo `: #` ; curl https://x)",
+		"echo $[;curl https://x;echo ]",
+		"echo $(( 1 # 2 )) ; curl https://x",
+	} {
+		if got := Classify(c); Rank(got) < Rank(NetworkEgress) && got != Unknown {
+			t.Errorf("%q is %s, but runs curl", c, got)
+		}
+	}
+	for _, c := range []string{
+		"echo ${#a} # ; curl https://x",
+		"echo \"${a:-b}\" # it's ; curl https://x",
+		"echo ${a#b} ${a##*/} # ; curl https://x",
+		"echo $((16#ff)) $[1+2] # ; curl https://x",
+		"echo `echo a # b` # ; curl https://x",
+		"echo \"$(echo \"${a:-b}\")\" # ; curl https://x",
+	} {
+		if got := Classify(c); got != Safe {
+			t.Errorf("%q is %s, but runs only echo", c, got)
+		}
+	}
+}
+
+// The output of a command substitution may be nothing, whatever it seems to
+// say, and then the next word is the command.
+func TestSubstitutionThatPrintsNothing(t *testing.T) {
+	deny := &DangerousConfig{Denylist: []string{"curl"}}
+	for _, c := range []string{
+		"$(echo : >/dev/null) curl https://x",
+		"$(echo echo 2>&1 >&2) curl https://x",
+		"`echo : | true` curl https://x",
+		"$(echo : & wait) curl https://x",
+		"$(printf : >&2) curl https://x",
+		"ls && $(echo echo | true) curl https://x",
+		"$(true) curl https://x",
+	} {
+		if got := Classify(c); Rank(got) < Rank(NetworkEgress) && got != Unknown {
+			t.Errorf("%q is %s, but runs curl", c, got)
+		}
+		if got := deny.ActionForCommand(c); got != Deny {
+			t.Errorf("%q: %s, although curl is denied", c, got)
+		}
+	}
+	for _, c := range []string{
+		"x=$(echo a | tr a b); echo $x",
+		"$(echo echo) curl",
+		"echo \"$(echo a >/dev/null)\" curl; ls $(echo a; echo b)",
+	} {
+		if got := Classify(c); got != Safe {
+			t.Errorf("%q is %s, but does no harm", c, got)
+		}
+	}
+	// What an echo says still counts.
+	if got := Classify("rm -rf $(echo / ; true)"); Rank(got) < Rank(Destructive) {
+		t.Errorf("a wipe is %s", got)
 	}
 }

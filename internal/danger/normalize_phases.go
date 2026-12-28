@@ -29,7 +29,7 @@ import (
 // restarts inside such a construct and is restored when it closes.
 type lexFrame struct {
 	double bool
-	kind   byte // '$' for $( , '(' for a subshell, '`' for a backtick body, 'a' for arithmetic
+	kind   byte // '$' for $( , '(' for a subshell, '{' for ${ , '[' for $[ , 'a' for arithmetic
 	depth  int  // arithmetic only: open inner parentheses
 }
 
@@ -38,7 +38,8 @@ type shellLex struct {
 	ansi   bool // the single-quote span is an ANSI-C $'...' span (backslash escapes)
 	double bool
 	frames []lexFrame
-	glued  int // the byte before this position is part of a word, whatever it is
+	unsure bool // shells do not agree on how to read what is up to here
+	glued  int  // the byte before this position is part of a word, whatever it is
 }
 
 // top reports whether the next byte is outside every quote and nested
@@ -70,6 +71,16 @@ func (l *shellLex) inArith() bool {
 func (l *shellLex) commentLen(s string, i int) int {
 	if l.single || l.double || s[i] != '#' || !l.wordStart(s, i) {
 		return 0
+	}
+	if n := len(l.frames); n > 0 {
+		switch l.frames[n-1].kind {
+		case '{':
+			return 0
+		case 'a', '[':
+			// Arithmetic to one shell is a list of commands to another.
+			l.unsure = true
+			return 0
+		}
 	}
 	if j := strings.IndexByte(s[i:], '\n'); j >= 0 {
 		return j
@@ -127,17 +138,37 @@ func (l *shellLex) advance(s string, i int) int {
 			return 1
 		}
 	}
+	brace := len(l.frames) > 0 && l.frames[len(l.frames)-1].kind == '{'
+	quoted := brace && l.frames[len(l.frames)-1].double // it is inside double quotes
 	switch c {
 	case '#':
 		if n := l.commentLen(s, i); n > 0 {
 			return n
 		}
 	case '\'':
+		if quoted {
+			l.unsure = true
+		}
 		if !l.double {
 			l.single = true
 		}
 	case '"':
+		if quoted {
+			l.unsure = true
+		}
 		l.double = !l.double
+	case '}':
+		if brace && l.double == quoted {
+			l.pop()
+		}
+	case ']':
+		if n := len(l.frames); n > 0 && l.frames[n-1].kind == '[' {
+			l.pop()
+		}
+	case ';', '&', '|', '<', '>', '\n':
+		if n := len(l.frames); n > 0 && l.frames[n-1].kind == '[' {
+			l.unsure = true
+		}
 	case '$':
 		if i+1 < len(s) {
 			switch s[i+1] {
@@ -153,10 +184,21 @@ func (l *shellLex) advance(s string, i int) int {
 				}
 				l.push('$')
 				return 2
+			case '{':
+				// The quotes around it hold inside, too.
+				double := l.double
+				l.push('{')
+				l.double = double
+				return 2
+			case '[':
+				if !l.double {
+					l.push('[')
+					return 2
+				}
 			}
 		}
 	case '(':
-		if !l.double {
+		if !l.double && !brace {
 			if i+1 < len(s) && s[i+1] == '(' {
 				l.push('a')
 				return 2
@@ -164,17 +206,35 @@ func (l *shellLex) advance(s string, i int) int {
 			l.push('(')
 		}
 	case ')':
-		if !l.double && len(l.frames) > 0 {
+		if !l.double && len(l.frames) > 0 && !brace {
 			l.pop()
 		}
 	case '`':
-		if n := len(l.frames); n > 0 && l.frames[n-1].kind == '`' {
-			l.pop()
-		} else {
-			l.push('`')
+		// The next one ends it, whatever is in between: only then does the
+		// shell read the body, as a script of its own, and so do we.
+		for j := i + 1; j < len(s); j++ {
+			switch s[j] {
+			case '\\':
+				j++
+			case '`':
+				return j + 1 - i
+			}
 		}
 	}
 	return 1
+}
+
+// readsDifferently reports whether shells do not agree on what in cmd is quoted
+// or a comment: dash runs the b of `$[a;b]`, which is arithmetic to bash.
+func readsDifferently(cmd string) bool {
+	if !strings.Contains(cmd, "${") && !strings.Contains(cmd, "$[") && !strings.Contains(cmd, "((") {
+		return false
+	}
+	var lex shellLex
+	for i := 0; i < len(cmd) && !lex.unsure; {
+		i += lex.advance(cmd, i)
+	}
+	return lex.unsure
 }
 
 // ── Line continuations ─────────────────────────────────────────────────

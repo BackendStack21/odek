@@ -983,13 +983,20 @@ type sedScriptScan struct {
 	subFlags     []string
 	hasFileIO    bool
 	writeTargets []string
+	exec         bool // has the e command; only a strict scan tells
 }
 
 // sedScanScript walks a sed script statement by statement, skipping GNU and
 // POSIX addresses (numeric, $, first~step, /re/I, \cREc, ranges with +N/~N,
 // and ! negation) and respecting s<delim>...<delim>...<delim> and y<delim>...
 // delimiter boundaries before splitting on `;`, `{`, `}`, or newlines.
-func sedScanScript(script string) sedScriptScan {
+//
+// A strict scan is for a word that is known to be the script. It reads it as
+// GNU sed does, where the argument of a command may follow without a space:
+// `1etouch x` runs touch, and `wx` writes x. Of any other word that would make
+// a command: README.md. The tokenizer writes a line break inside quotes as a
+// semicolon, so here every semicolon may end a line.
+func sedScanScript(script string, strict bool) sedScriptScan {
 	var res sedScriptScan
 	skipWS := func(i int) int {
 		for i < len(script) && (script[i] == ' ' || script[i] == '\t') {
@@ -997,6 +1004,7 @@ func sedScanScript(script string) sedScriptScan {
 		}
 		return i
 	}
+	comment := false // there was one, so where the lines end is not known
 	for i := 0; i < len(script); {
 		i = skipWS(i)
 		if i >= len(script) {
@@ -1007,11 +1015,15 @@ func sedScanScript(script string) sedScriptScan {
 			continue
 		}
 		if script[i] == '#' {
-			if nl := strings.IndexByte(script[i:], '\n'); nl >= 0 {
-				i += nl + 1
-			} else {
-				break
+			end := "\n"
+			if strict {
+				end, comment = ";\n", true
 			}
+			nl := strings.IndexAny(script[i:], end)
+			if nl < 0 {
+				return res
+			}
+			i += nl + 1
 			continue
 		}
 		// Optional address range [addr1[,addr2]][!...]
@@ -1094,6 +1106,20 @@ func sedScanScript(script string) sedScriptScan {
 			i = j
 			continue
 		case 'r', 'R', 'w', 'W':
+			if strict {
+				line, _, _ := strings.Cut(script[i+1:], "\n")
+				short, _, _ := strings.Cut(line, ";")
+				if strings.TrimSpace(line) != "" {
+					res.hasFileIO = true
+					if cmd == 'r' || cmd == 'R' {
+						res.writeTargets = append(res.writeTargets, dynamicSubstToken)
+					} else {
+						res.writeTargets = append(res.writeTargets, strings.TrimSpace(short), strings.TrimSpace(line))
+					}
+				}
+				i += 1 + len(short)
+				continue
+			}
 			// File path follows whitespace or starts with a path character
 			// (`w/tmp/x`, `w./out`); plain words like `README.md` are not sed commands.
 			rest := script[i+1:]
@@ -1115,6 +1141,30 @@ func sedScanScript(script string) sedScriptScan {
 			}
 			i += 1 + endRel
 			continue
+		case 'a', 'i', 'c', 'e':
+			if strict {
+				res.exec = res.exec || cmd == 'e'
+				// The text goes on to the end of the line, and behind it after
+				// a backslash.
+				for i < len(script) && script[i] != '\n' && script[i] != ';' {
+					if script[i] == '\\' && !comment {
+						i++
+					}
+					i++
+				}
+				continue
+			}
+			fallthrough
+		case 'b', 't', 'T', 'v', ':':
+			if strict {
+				// A label, or a version, ends at a space, too, and the next command follows.
+				i = skipWS(i + 1)
+				for i < len(script) && strings.IndexByte(" \t;\n", script[i]) < 0 {
+					i++
+				}
+				continue
+			}
+			fallthrough
 		default:
 			// Advance to the next statement boundary.
 			for i < len(script) && script[i] != ';' && script[i] != '{' && script[i] != '}' && script[i] != '\n' {
@@ -1126,16 +1176,42 @@ func sedScanScript(script string) sedScriptScan {
 }
 
 func sedSubstitutionFlags(script string) []string {
-	return sedScanScript(script).subFlags
+	return sedScanScript(script, false).subFlags
 }
 
 func sedHasFileIO(tokens []string) bool {
 	for _, tok := range sedScriptTexts(tokens) {
-		if sedScanScript(tok).hasFileIO {
+		if sedScanScript(tok, false).hasFileIO {
+			return true
+		}
+	}
+	for _, script := range sedScripts(tokens) {
+		if sedScanScript(script, true).hasFileIO {
 			return true
 		}
 	}
 	return false
+}
+
+// sedScripts returns the words that sed takes for its script: the values of
+// -e, or else the first operand, unless a file (-f) has it. The one after an empty operand counts too,
+// as BSD sed has the suffix in `sed -i ” SCRIPT` in a word of its own.
+func sedScripts(tokens []string) []string {
+	r := sedOptions.parse(tokens[1:])
+	var scripts []string
+	for _, o := range r.opts {
+		if o.has && o.is("-e", "--expression") {
+			scripts = append(scripts, o.value)
+		}
+	}
+	if len(scripts) > 0 || r.has("-f", "--file") {
+		return scripts
+	}
+	operands := r.args()
+	if len(operands) > 1 && operands[0] == "" {
+		return operands[:2]
+	}
+	return operands[:min(len(operands), 1)]
 }
 
 // sedScriptTexts returns every word of a sed command line that may hold script
@@ -1415,7 +1491,10 @@ func semanticWriteTargets(name string, tokens []string) []string {
 		}
 	case "sed":
 		for _, tok := range sedScriptTexts(tokens) {
-			targets = append(targets, sedScanScript(tok).writeTargets...)
+			targets = append(targets, sedScanScript(tok, false).writeTargets...)
+		}
+		for _, script := range sedScripts(tokens) {
+			targets = append(targets, sedScanScript(script, true).writeTargets...)
 		}
 		if sedInPlace(tokens) {
 			targets = append(targets, sedInPlaceFiles(tokens)...)

@@ -3149,10 +3149,11 @@ func isEnvironmentDump(tokens []string) bool {
 // shell behaviour that is well-defined and not affected by the surrounding
 // quoting style we already track.
 func normalize(cmd string) (string, []string) {
-	return normalizeOpts(cmd, false)
+	return normalizeOpts(cmd, reading{})
 }
 
-func normalizeOpts(cmd string, keepPositionals bool) (string, []string) {
+func normalizeOpts(cmd string, as reading) (string, []string) {
+	unsure := readsDifferently(cmd)
 	cmd = consumeHeredocs(cmd)
 	cmd = joinLineContinuations(cmd)
 	cmd = stripComments(cmd)
@@ -3160,7 +3161,10 @@ func normalizeOpts(cmd string, keepPositionals bool) (string, []string) {
 	cmd = decodeANSIC(cmd)
 	cmd = expandIFS(cmd)
 	cmd = expandBraces(cmd)
-	cmd, subs := extractSubstitutionsOpts(cmd, keepPositionals)
+	cmd, subs := extractSubstitutionsOpts(cmd, as)
+	if unsure {
+		subs = append(subs, unanalysableSubstitution)
+	}
 	cmd = stripCommandWrappers(cmd)
 	cmd = collapseUnquotedBackslashes(cmd)
 	return cmd, subs
@@ -3185,12 +3189,12 @@ func expandIFS(cmd string) string {
 // inner and outer bodies. Backticks do not nest in POSIX shells, so we
 // just pair the next two unescaped backticks.
 func extractSubstitutions(cmd string) (string, []string) {
-	return extractSubstitutionsOpts(cmd, false)
+	return extractSubstitutionsOpts(cmd, reading{})
 }
 
-func extractSubstitutionsOpts(cmd string, keepPositionals bool) (string, []string) {
+func extractSubstitutionsOpts(cmd string, as reading) (string, []string) {
 	budget := 8*len(cmd) + 4096
-	return extractSubstitutionsBounded(cmd, &budget, 0, keepPositionals)
+	return extractSubstitutionsBounded(cmd, &budget, 0, as)
 }
 
 // unanalysableSubstitution is the extra body recorded when substitution
@@ -3208,7 +3212,7 @@ const maxArithNesting = 8
 // costs its length and the scan then jumps past it, so well-formed input
 // stays linear; unterminated openers that re-scan the tail are what exhaust
 // the budget, and exhausting it records unanalysableSubstitution.
-func extractSubstitutionsBounded(cmd string, budget *int, arith int, keepPositionals bool) (string, []string) {
+func extractSubstitutionsBounded(cmd string, budget *int, arith int, as reading) (string, []string) {
 	var out strings.Builder
 	var subs []string
 	inDouble := false
@@ -3271,7 +3275,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int, keepPositio
 		// line, so glued into a word (`/e${9}tc/shadow`) they vanish and the
 		// shell sees the plain path. A parameter that is a whole word of its
 		// own is left as the dynamic operand it is.
-		if !keepPositionals && cmd[i] == '$' {
+		if !as.keepPositionals && cmd[i] == '$' {
 			if n := emptyPositionalLen(cmd[i:]); n > 0 && (i > 0 && wordGlue(cmd[i-1]) || i+n < len(cmd) && wordGlue(cmd[i+n])) {
 				i += n
 				continue
@@ -3284,7 +3288,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int, keepPositio
 				if arith >= maxArithNesting {
 					return out.String(), append(subs, unanalysableSubstitution)
 				}
-				_, nested := extractSubstitutionsBounded(strings.ReplaceAll(cmd[i+2:j], "'", ""), budget, arith+1, keepPositionals)
+				_, nested := extractSubstitutionsBounded(strings.ReplaceAll(cmd[i+2:j], "'", ""), budget, arith+1, as)
 				subs = append(subs, nested...)
 				out.WriteByte('0')
 				i = j + 1
@@ -3300,7 +3304,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int, keepPositio
 		// the stream; only the extra bodies are recorded.
 		if cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '{' {
 			if body, ok := arithmeticParamBody(cmd, i, budget); ok {
-				_, nested := extractSubstitutionsBounded(body, budget, arith+1, keepPositionals)
+				_, nested := extractSubstitutionsBounded(body, budget, arith+1, as)
 				subs = append(subs, nested...)
 			} else if *budget < 0 {
 				return out.String(), append(subs, unanalysableSubstitution)
@@ -3321,7 +3325,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int, keepPositio
 						// only a substitution nested in it can execute.
 						// Bash treats the body as double-quoted: a `'` is literal
 						// there and a substitution inside it still runs.
-						_, nested := extractSubstitutionsBounded(strings.ReplaceAll(inner, "'", ""), budget, arith+1, keepPositionals)
+						_, nested := extractSubstitutionsBounded(strings.ReplaceAll(inner, "'", ""), budget, arith+1, as)
 						subs = append(subs, nested...)
 						out.WriteByte('0')
 						i = j + 1
@@ -3329,7 +3333,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int, keepPositio
 					}
 				}
 				subs = append(subs, body)
-				value := substValue(body)
+				value := as.substValue(body)
 				if cmd[i] != '$' {
 					value = procSubstToken
 				}
@@ -3359,7 +3363,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int, keepPositio
 			if end > 0 {
 				body := unescapeBacktickBody(cmd[i+1:end], inDouble)
 				subs = append(subs, body)
-				spliceSubstitution(&out, substValue(body), cmd, end+1)
+				spliceSubstitution(&out, as.substValue(body), cmd, end+1)
 				i = end + 1
 				continue
 			}
@@ -3390,14 +3394,38 @@ const dynamicSubstToken = "odek.dynamic-subst"
 // read-ledger gate can tell it apart from a value that names a local file.
 const procSubstToken = dynamicSubstToken + ".proc"
 
-func substValue(body string) string {
+func substValue(body string) string { return reading{}.substValue(body) }
+
+// reading tells how to read what one text cannot settle. Each way is judged,
+// so none can hide what another shows.
+type reading struct {
+	// keepPositionals preserves glued positional parameters, see analysisWork.
+	keepPositionals bool
+	// opaqueEcho takes the output of an echo with more than words for unknown:
+	// `$(echo : >&2) curl x` runs curl.
+	opaqueEcho bool
+	// silent takes whatever is not an echo of words to print nothing, so that
+	// the next word is the command.
+	silent bool
+}
+
+// hasEchoSubstitution reports whether opaqueEcho may make a difference.
+func hasEchoSubstitution(cmd string) bool {
+	return (strings.Contains(cmd, "$(") || strings.Contains(cmd, "`")) && strings.ContainsAny(cmd, ";&|<>#\n") &&
+		(strings.Contains(cmd, "echo") || strings.Contains(cmd, "printf"))
+}
+
+func (as reading) substValue(body string) string {
 	body = strings.TrimSpace(body)
 	tokens := strings.Fields(body)
 	if len(tokens) == 0 {
 		return ""
 	}
-	if tokens[0] == "echo" || tokens[0] == "printf" {
+	switch words := !strings.ContainsAny(body, ";&|<>()#`\n\r"); {
+	case (words || !as.opaqueEcho && !as.silent) && (tokens[0] == "echo" || tokens[0] == "printf"):
 		return strings.Join(tokens[1:], " ")
+	case as.silent:
+		return ""
 	}
 	return dynamicSubstToken
 }
@@ -7088,6 +7116,11 @@ func sedRunsShellCode(tokens []string) bool {
 			return true
 		}
 	}
+	for _, script := range sedScripts(tokens) {
+		if sedScanScript(script, true).exec {
+			return true
+		}
+	}
 	// Bare script argument (e.g. sed 's/foo/bar/e'); every operand is checked
 	// because which one is the script depends on whether -e was given.
 	for _, tok := range r.args() {
@@ -7191,10 +7224,16 @@ func sedAddressEnd(s string, i int) (int, bool) {
 			return i, false
 		}
 		j++
-		for j < len(s) && (s[j] == 'I' || s[j] == 'M') {
-			j++
+		for {
+			flag := j
+			for flag < len(s) && (s[flag] == ' ' || s[flag] == '\t') {
+				flag++
+			}
+			if flag >= len(s) || s[flag] != 'I' && s[flag] != 'M' {
+				return j, true
+			}
+			j = flag + 1
 		}
-		return j, true
 	}
 	return i, false
 }

@@ -123,6 +123,9 @@ func Analyze(cmd string) Analysis {
 		kept := analyzeWithStateWork(cmd, 0, nil, &analysisWork{keepPositionals: true})
 		result.merge(kept)
 	}
+	if hasEchoSubstitution(cmd) {
+		result.merge(analyzeWithStateWork(cmd, 0, nil, &analysisWork{opaqueEcho: true}))
+	}
 	return result
 }
 
@@ -186,6 +189,8 @@ type analysisWork struct {
 	// keepPositionals preserves glued positional parameters ($1..$9, ${N},
 	// $@, $*) through normalization so `set --` and function calls bind them.
 	keepPositionals bool
+	// opaqueEcho resolves no echo that does more than print words, see reading.
+	opaqueEcho bool
 }
 
 // Bound static expansion independently of recursion: repeated assignments
@@ -205,6 +210,13 @@ func analyzeWithState(cmd string, depth int, inherited *shellAnalysisState) Anal
 	return analyzeWithStateWork(cmd, depth, inherited, nil)
 }
 
+func inheritedWork(s *shellAnalysisState) *analysisWork {
+	if s == nil {
+		return nil
+	}
+	return s.work
+}
+
 func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, sharedWork *analysisWork) Analysis {
 	var result Analysis
 	if len(cmd) > MaxCommandBytes {
@@ -222,8 +234,14 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 	if strings.ContainsRune(cmd, 0) {
 		result.add(Unknown)
 	}
-	keepPos := sharedWork != nil && sharedWork.keepPositionals || (inherited != nil && inherited.work != nil && inherited.work.keepPositionals)
-	main, subs := normalizeOpts(cmd, keepPos)
+	var as reading
+	for _, w := range []*analysisWork{sharedWork, inheritedWork(inherited)} {
+		if w != nil {
+			as.keepPositionals = as.keepPositionals || w.keepPositionals
+			as.opaqueEcho = as.opaqueEcho || w.opaqueEcho
+		}
+	}
+	main, subs := normalizeOpts(cmd, as)
 	if hasPromptExpansion(main) || (strings.Contains(cmd, "<<") && hasPromptExpansion(stripHeredocLineContinuations(cmd))) {
 		result.add(CodeExecution)
 	}
