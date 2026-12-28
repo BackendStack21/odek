@@ -116,7 +116,7 @@ type tuiTerm struct {
 }
 
 // Screen returns the text drawn in the current frame.
-func (t tuiTerm) Screen() string { return t.Term.String() }
+func (t tuiTerm) Screen() string { return t.String() }
 
 // Copy writes text via OSC 52 and, on local sessions, also to the system
 // clipboard so terminals that ignore OSC 52 still receive it.
