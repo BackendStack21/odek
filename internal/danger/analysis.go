@@ -108,6 +108,14 @@ func (c *DangerousConfig) PromptClassForCommand(cmd string) RiskClass {
 // substitutions, compound commands, pipelines and command wrappers.
 func Analyze(cmd string) Analysis {
 	defer beginPathMemo()()
+	result := analyzeReadings(cmd)
+	if dash, ok := asDash(cmd); ok {
+		result.merge(analyzeReadings(dash))
+	}
+	return result
+}
+
+func analyzeReadings(cmd string) Analysis {
 	result := analyzeAtDepth(cmd, 0)
 	if strings.Contains(cmd, "${") {
 		// A default expansion is resolved as if its variable were unset; the
@@ -208,6 +216,27 @@ func analyzeAtDepth(cmd string, depth int) Analysis { return analyzeWithState(cm
 
 func analyzeWithState(cmd string, depth int, inherited *shellAnalysisState) Analysis {
 	return analyzeWithStateWork(cmd, depth, inherited, nil)
+}
+
+// afterNothing returns what follows the redirections and the words only known
+// at run time that a command begins with.
+func afterNothing(words []string) []string {
+	for len(words) > 0 {
+		switch w := words[0]; {
+		case strings.Contains(w, "$") || strings.Contains(w, dynamicSubstToken):
+			words = words[1:]
+		case isRedirectToken(w) || w == "<" || w == "<&":
+			words = words[min(2, len(words)):]
+		default:
+			return words
+		}
+	}
+	return nil
+}
+
+// commandLike tells whether a word could be a program, and not an operator.
+func commandLike(w string) bool {
+	return w != "" && (w[0]|0x20 >= 'a' && w[0]|0x20 <= 'z' || strings.IndexByte("/.~_", w[0]) >= 0)
 }
 
 func inheritedWork(s *shellAnalysisState) *analysisWork {
@@ -859,8 +888,14 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 			return
 		}
 		clause = clause[k:]
-		if head := clause[0]; strings.Contains(head, "$") || strings.Contains(head, dynamicSubstToken) {
-			return
+		// A first word that comes to nothing makes the next one the program,
+		// unless that is an operator.
+		if rest := afterNothing(clause); len(rest) < len(clause) {
+			if len(rest) == 0 || !commandLike(rest[0]) {
+				return
+			}
+			result.add(Unknown)
+			clause = rest
 		}
 		if (expression || testShaped(clause)) && !testClauseRunsCommand(clause) {
 			return

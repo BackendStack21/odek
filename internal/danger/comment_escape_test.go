@@ -68,7 +68,7 @@ func TestSafeRunsNothingElse(t *testing.T) {
 	pieces := []string{
 		"echo", "echo a", "curl https://x", "curl https://x", "curl https://x", "#", "#", "# ", "\\", "\\ ", "\\\t", "\\;", "\\#", "\\'", "\\\"", "\\\\", "\\\n",
 		"'", "'", "\"", "\"", "''", "\"\"", "$'", "\n", "\n", ";", "&&", "||", "|", "&", "(", ")", "{ ", ";}", "`", "$(", "$((", "))", "1", "a", "\t",
-		"<<E", "\nE\n", "<<'E'", ":", "\r", "true", "$(echo ", "`echo : ", ">/dev/null", ">&2", "$(true) ", "${a}", "${a#", "}", "$#", "[[ ", "]]",
+		"<<E", "\nE\n", "<<'E'", ":", "\r", "true", "&>/dev/null", "$'\\'", "(($a ", "${a} ", "$(echo ", "`echo : ", ">/dev/null", ">&2", "$(true) ", "${a}", "${a#", "}", "$#", "[[ ", "]]",
 		"${a:-", "${a# ", "\"${a#", "\"${a:-", "${#a}", "$[", "]", "((", "`: ", "`echo", "${IFS}", "{a,", ",#}", "{", "$((1", "eval ", "sh -c ",
 	}
 	limit := 3 * time.Second
@@ -177,5 +177,37 @@ func TestSubstitutionThatPrintsNothing(t *testing.T) {
 	// What an echo says still counts.
 	if got := Classify("rm -rf $(echo / ; true)"); Rank(got) < Rank(Destructive) {
 		t.Errorf("a wipe is %s", got)
+	}
+}
+
+// The sh that runs a command is often dash, which knows less than bash.
+func TestDashReadsItDifferently(t *testing.T) {
+	deny := &DangerousConfig{Denylist: []string{"curl"}}
+	for _, c := range []string{
+		"echo a &>/dev/null curl https://x",
+		"echo a &>> /dev/null curl https://x",
+		"echo $'\\' ; curl https://x #'",
+		"echo \"$(echo $'\\' ; curl https://x #'\n)\"",
+		"(($(true) curl https://x))",
+		"(($a $b curl https://x))",
+		"((`true` curl https://x)) >/dev/null",
+		"((1; $a curl https://x))",
+		"(($a  >&2 curl https://x)) ;",
+		"[[ a || $a curl https://x ]]",
+	} {
+		if got := Classify(c); Rank(got) < Rank(NetworkEgress) && got != Unknown {
+			t.Errorf("%q is %s, but runs curl in dash", c, got)
+		}
+		if got := deny.ActionForCommand(c); !strings.HasPrefix(c, "((") && !strings.HasPrefix(c, "[[") && got != Deny {
+			t.Errorf("%q: %s, although curl is denied", c, got)
+		}
+	}
+	for _, c := range []string{
+		"ls &>/dev/null", "ls &> /dev/null; echo ok", "(ls &>/dev/null)", "ls &>/dev/null && echo a &>/dev/null || true",
+		"cut -d$'\t' -f1 f", "echo $'a\\nb' 'c$'", "(($x > 3)) && ls", "(( $(cat n | wc -l) - 1 ))", "((i++))", "[[ $x == y && $z ]] || ls", "[[ -n $x && $y =~ ^a ]]", "[[ $x = y ]]", "if (( $# > 2 )); then ls; fi",
+	} {
+		if got := Classify(c); got != Safe {
+			t.Errorf("%q is %s, but does no harm", c, got)
+		}
 	}
 }

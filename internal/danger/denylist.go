@@ -42,7 +42,12 @@ func denylistMatch(cmd string, denylist []string) bool {
 	if len(entries) == 0 {
 		return false
 	}
-	return denyScan(cmd, &denyCtx{entries: entries, seen: map[string]int{}, walkBudget: 8*len(cmd) + 2048}, 0)
+	dc := &denyCtx{entries: entries, seen: map[string]int{}, walkBudget: 8*len(cmd) + 2048}
+	if denyScan(cmd, dc, 0) {
+		return true
+	}
+	dash, ok := asDash(cmd)
+	return ok && denyScan(dash, dc, 0)
 }
 
 // denyCtx carries the compiled entries and the set of command lines and

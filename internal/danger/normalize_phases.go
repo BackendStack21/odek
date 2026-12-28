@@ -12,6 +12,7 @@ package danger
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -235,6 +236,34 @@ func readsDifferently(cmd string) bool {
 		i += lex.advance(cmd, i)
 	}
 	return lex.unsure
+}
+
+// bothToFile matches the usual end of a command that sends all of its output to
+// a file.
+var bothToFile = regexp.MustCompile(`&>>?[ \t]*[A-Za-z0-9_./~-]+[ \t]*([;&|)\n]|$)`)
+
+// asDash rewrites what only bash knows to what it is to dash, which is often
+// the sh that runs a command: `a &>f b` is a command that ends with & and
+// another one, `>f b`, and in $'\' ; b' the string ends before the semicolon. It
+// reports whether there is a difference that could hide a command.
+func asDash(cmd string) (string, bool) {
+	dash := strings.ReplaceAll(cmd, "$'", "_'") // the $ is text, and so is this
+	if strings.Contains(dash, "&>") {
+		usual := bothToFile.FindAllStringIndex(dash, -1)
+		var out strings.Builder
+		for i := 0; i < len(dash); i++ {
+			for len(usual) > 0 && usual[0][0] < i {
+				usual = usual[1:]
+			}
+			if strings.HasPrefix(dash[i:], "&>") && (len(usual) == 0 || usual[0][0] != i) {
+				out.WriteString("& ")
+				continue
+			}
+			out.WriteByte(dash[i])
+		}
+		dash = out.String()
+	}
+	return dash, dash != cmd
 }
 
 // ── Line continuations ─────────────────────────────────────────────────
