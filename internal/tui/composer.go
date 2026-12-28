@@ -189,10 +189,14 @@ func isCommand(text string) bool {
 // typed returns what the chosen completion would replace: the last argument of
 // a command, or the word up to the cursor.
 func (c *composer) typed() string {
+	if c.from < 0 || c.from > len(c.area.Text) {
+		return ""
+	}
 	if c.command() {
 		return c.area.Text[c.from:]
 	}
-	return c.area.Text[c.from:c.area.Pos]
+	pos := min(max(c.area.Pos, c.from), len(c.area.Text))
+	return c.area.Text[c.from:pos]
 }
 
 // accept puts the chosen completion in place. It reports whether that is a
@@ -202,28 +206,31 @@ func (c *composer) accept() bool {
 	command := c.command()
 	text := ch.Text
 	c.choices, c.query = nil, ""
-	if command && c.from == 0 {
+	from := min(max(c.from, 0), len(c.area.Text))
+	pos := min(max(c.area.Pos, from), len(c.area.Text))
+	if command && from == 0 {
 		c.area.Text = text
-		cmd := findCommand(text[1:])
-		if cmd != nil && cmd.args == nil && !cmd.free {
-			c.area.Pos = len(c.area.Text)
-			return true
+		if strings.HasPrefix(text, "/") {
+			if cmd := findCommand(text[1:]); cmd != nil && cmd.args == nil && !cmd.free {
+				c.area.Pos = len(c.area.Text)
+				return true
+			}
 		}
 		c.area.Text += " "
 		c.area.Pos = len(c.area.Text)
 		return false
 	}
 	if command {
-		c.area.Text = c.area.Text[:c.from] + text
+		c.area.Text = c.area.Text[:from] + text
 		c.area.Pos = len(c.area.Text)
 		return true
 	}
-	rest := c.area.Text[c.area.Pos:]
+	rest := c.area.Text[pos:]
 	if !strings.HasPrefix(rest, " ") {
 		text += " "
 	}
-	c.area.Text = c.area.Text[:c.from] + text + rest
-	c.area.Pos = c.from + len(text)
+	c.area.Text = c.area.Text[:from] + text + rest
+	c.area.Pos = from + len(text)
 	return false
 }
 
@@ -244,7 +251,10 @@ func (c *composer) handle(u *UI, ev ktui.Event) {
 			ch := c.choices[min(c.list.Cursor, len(c.choices)-1)]
 			whole := c.typed() == ch.Text
 			if ev.Key == ktui.KeyEnter && whole {
-				if cmd := findCommand(ch.Text[1:]); c.from > 0 || cmd == nil || cmd.args == nil {
+				if c.from > 0 || !strings.HasPrefix(ch.Text, "/") {
+					break
+				}
+				if cmd := findCommand(ch.Text[1:]); cmd == nil || cmd.args == nil {
 					break
 				}
 			}

@@ -163,6 +163,7 @@ func (u *UI) fail(err error) {
 // Draw draws a frame. It never waits for anything.
 func (u *UI) Draw(v ktui.View) {
 	u.due = 0
+	u.settleHeldApproval()
 	if u.w != v.W || u.h != v.H {
 		u.sel.clear()
 	}
@@ -499,6 +500,8 @@ func (u *UI) handle(ev ktui.Event) {
 			}
 		case func():
 			d()
+		case tick:
+			u.settleHeldApproval()
 		}
 	case ktui.EventResize:
 		u.sel.clear()
@@ -676,6 +679,7 @@ func (u *UI) handleMouse(ev ktui.Event, target any) {
 		if u.composer.dragging {
 			u.sel.clicks, u.sel.clickAt = 0, time.Time{}
 			u.composer.area.Handle(ev)
+			u.composer.complete(u)
 			return
 		}
 		if u.sheetDrag != nil {
@@ -776,6 +780,7 @@ func (u *UI) handleMouse(ev ktui.Event, target any) {
 				case 3:
 					selectAreaLine(&u.composer.area)
 				}
+				u.composer.complete(u)
 				return
 			}
 		}
@@ -1303,6 +1308,7 @@ func (u *UI) opened(e Opened) {
 	u.busy, u.stopping, u.activity = false, false, ""
 	if e.Error != "" {
 		u.finish()
+		u.hold(true)
 		it := u.transcript.add(notice)
 		it.bad = true
 		it.src.WriteString(e.Error)
@@ -1321,6 +1327,8 @@ func (u *UI) opened(e Opened) {
 			}
 			c.restore(u.drafts[e.ID])
 			u.draft++
+		} else {
+			c.resume = nil
 		}
 	}
 	u.dropTurnSheets()

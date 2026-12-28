@@ -49,20 +49,20 @@ type tuiBackend struct {
 	approver atomic.Pointer[wsApprover]
 	info     *wsConnInfo
 
-	mu      sync.Mutex
-	ops     []*tuiOp
-	current *tuiOp
-	refs    map[string]string // tokens of the sessions that completion has offered
-	poke    chan struct{}
-	wakes   chan []byte
+	mu       sync.Mutex
+	ops      []*tuiOp
+	current  *tuiOp
+	refs     map[string]string // tokens of the sessions that completion has offered
+	opening  map[string]int    // sessions queued or actively being opened
+	creating bool              // a turn is creating a brand-new session
+	poke     chan struct{}
+	wakes    chan []byte
 
 	// Frames of a session that the operator has left are dropped: wanted is
 	// bumped when another one is asked for, shown follows when it is there.
 	wanted, shown atomic.Int64
 
 	prefs tuiPrefsFile
-
-	target atomic.Pointer[string] // the session of the last call of Open
 
 	// Only run uses these.
 	agent        *odek.Agent
@@ -105,7 +105,7 @@ func newTUIBackend(resolved config.ResolvedConfig, resume string) *tuiBackend {
 	b := &tuiBackend{
 		resolved: resolved, resume: resume, started: time.Now(),
 		done: make(chan struct{}), poke: make(chan struct{}, 1), wakes: make(chan []byte, 8),
-		refs: map[string]string{},
+		refs: map[string]string{}, opening: map[string]int{},
 	}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	b.prompter = newTUIPrompter(b.ctx, func(ev any) { b.put(ev) })
@@ -155,8 +155,23 @@ func (b *tuiBackend) Stop() {
 // Open implements tui.Backend.
 func (b *tuiBackend) Open(n int, id string) {
 	epoch := b.wanted.Add(1)
-	b.target.Store(&id)
+	if id != "" {
+		b.mu.Lock()
+		b.opening[id]++
+		b.mu.Unlock()
+	}
 	b.enqueue(false, func(context.Context) {
+		if id != "" {
+			defer func() {
+				b.mu.Lock()
+				if b.opening[id] <= 1 {
+					delete(b.opening, id)
+				} else {
+					b.opening[id]--
+				}
+				b.mu.Unlock()
+			}()
+		}
 		if epoch == b.wanted.Load() {
 			b.shown.Store(epoch)
 			b.open(n, id)
@@ -562,7 +577,7 @@ func (b *tuiBackend) addAttachments(msg *wsClientMsg, files []tui.Attachment) er
 		}
 		if b.conv.sess == nil {
 			b.conv.attach(stored.sess)
-			b.info.setLive(stored.sess.ID, true)
+			b.info.setLive(stored.sess.ID, false)
 			b.frame(map[string]any{"type": "session", "session_id": stored.sess.ID})
 		}
 		msg.Attachments = append(msg.Attachments, wsAttachment{Name: stored.name, UploadID: stored.id})
@@ -594,6 +609,16 @@ func (b *tuiBackend) runTurn(ctx context.Context, msg wsClientMsg) {
 		a.Cancel()
 	}
 	sid := msg.SessionID
+	if sid == "" {
+		b.mu.Lock()
+		b.creating = true
+		b.mu.Unlock()
+		defer func() {
+			b.mu.Lock()
+			b.creating = false
+			b.mu.Unlock()
+		}()
+	}
 	b.info.setLive(sid, true)
 	defer func() {
 		if b.conv.sess != nil {

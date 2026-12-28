@@ -201,11 +201,12 @@ func (b *browser) draw(u *UI, v ktui.View, focus bool) {
 		if t == b.tab {
 			st = th.sel
 		}
-		b.tabAt[t] = [2]int{x, x + len(t.String())}
+		b.tabAt[t] = [2]int{x + 1, x + 1 + len(t.String())}
 		x = line.Print(x, 0, st, t.String()) + 2
 	}
 	if x > line.W {
 		// Not all of them fit, so show where in the line we are.
+		b.tabAt = [tabs][2]int{}
 		line = line.Paint(ktui.Style{})
 		x = line.Print(0, 0, th.sel, b.tab.String())
 		line.PrintFit(x+2, 0, th.quiet, "[ ] other tabs")

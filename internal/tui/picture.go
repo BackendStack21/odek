@@ -57,7 +57,7 @@ func (p *picture) at(x, y int) (ktui.Color, bool) {
 	if a < 128 {
 		return 0, false
 	}
-	return ktui.RGB(r*255/a<<16 | g*255/a<<8 | b*255/a), true
+	return ktui.RGB(min(r*255/a, 255)<<16 | min(g*255/a, 255)<<8 | min(b*255/a, 255)), true
 }
 
 // media are the files of which the content is meant when their name is
