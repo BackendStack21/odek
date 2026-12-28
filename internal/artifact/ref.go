@@ -83,11 +83,13 @@ type Envelope struct {
 // claim the payload must back up.
 func ParseEnvelope(text string) (*Envelope, error) {
 	trimmed := strings.TrimSpace(text)
-	// Strip a UTF-8 BOM: some tooling (including MCP servers) prepends one,
-	// and a BOM would make the '{' probe miss so the raw envelope JSON with
-	// file:// refs reaches the model as "plain text" without artifact-root
-	// validation.
-	trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "\uFEFF"))
+	// Strip any leading UTF-8 BOMs: some tooling (including MCP servers)
+	// prepends one, and a BOM would make the '{' probe miss so the raw
+	// envelope JSON with file:// refs reaches the model as "plain text"
+	// without artifact-root validation.
+	for strings.HasPrefix(trimmed, "\uFEFF") {
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "\uFEFF"))
+	}
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, nil
 	}

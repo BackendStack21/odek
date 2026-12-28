@@ -406,11 +406,20 @@ func (t *delegateTasksTool) Call(args string) (string, error) {
 		go func(i int, taskID, goal, ctx, guidance, trust, maxRisk, profile, artifactDir, model string) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			var doneOnce sync.Once
+			emitDone := func(status string) {
+				doneOnce.Do(func() {
+					if t.OnSubagentDone != nil {
+						t.OnSubagentDone(i, taskID, status)
+					}
+				})
+			}
+			consumeDone := func() {
+				doneOnce.Do(func() {})
+			}
 			defer func() {
 				if p := recover(); p != nil {
-					if t.OnSubagentDone != nil {
-						t.OnSubagentDone(i, taskID, "error")
-					}
+					emitDone("error")
 					mu.Lock()
 					results[i] = fmt.Sprintf(`{"status":"error","error":%q}`, fmt.Sprintf("sub-agent worker panicked: %v", p))
 					mu.Unlock()
@@ -420,7 +429,7 @@ func (t *delegateTasksTool) Call(args string) (string, error) {
 			if run != nil {
 				r = run(i, taskID, goal, ctx, guidance, trust, maxRisk, profile, artifactDir)
 			} else {
-				r = t.runTaskWithModel(i, taskID, goal, ctx, guidance, trust, maxRisk, profile, artifactDir, model)
+				r = t.runTaskWithModelDone(i, taskID, goal, ctx, guidance, trust, maxRisk, profile, artifactDir, model, emitDone, consumeDone)
 			}
 			mu.Lock()
 			results[i] = r
@@ -505,15 +514,28 @@ func (t *delegateTasksTool) runTask(taskIdx int, taskID, goal, taskContext, guid
 }
 
 func (t *delegateTasksTool) runTaskWithModel(taskIdx int, taskID, goal, taskContext, guidance, trustLevel, maxRisk, profile, artifactDir, model string) (output string) {
+	var doneOnce sync.Once
+	emitDone := func(status string) {
+		doneOnce.Do(func() {
+			if t.OnSubagentDone != nil {
+				t.OnSubagentDone(taskIdx, taskID, status)
+			}
+		})
+	}
+	consumeDone := func() {
+		doneOnce.Do(func() {})
+	}
+	return t.runTaskWithModelDone(taskIdx, taskID, goal, taskContext, guidance, trustLevel, maxRisk, profile, artifactDir, model, emitDone, consumeDone)
+}
+
+func (t *delegateTasksTool) runTaskWithModelDone(taskIdx int, taskID, goal, taskContext, guidance, trustLevel, maxRisk, profile, artifactDir, model string, emitDone func(status string), consumeDone func()) (output string) {
 	terminalEmitted := false
 	setupClass := "profile_error"
 	taskStart := time.Now()
 	defer func() {
 		if !terminalEmitted {
 			t.emitSubagentEvent(events.Event{Type: "subagent_failed", TaskID: taskID, Data: map[string]any{"error_class": setupClass, "duration_seconds": time.Since(taskStart).Seconds()}})
-			if t.OnSubagentDone != nil {
-				t.OnSubagentDone(taskIdx, taskID, "error")
-			}
+			emitDone("error")
 		}
 	}()
 	// Parent-side fail-closed validation: an unknown profile name must
@@ -763,14 +785,18 @@ func (t *delegateTasksTool) runTaskWithModel(taskIdx int, taskID, goal, taskCont
 	}
 	t.emitSubagentEvent(completed)
 	terminalEmitted = true
-	if (result == nil || !scan.authenticated) && t.OnSubagentDone != nil {
+	if result == nil || !scan.authenticated {
 		// The child died without reporting (user cancel, turn cancel,
 		// timeout, flood-kill, crash): it cannot emit its own
 		// subagent_finished record, so the parent announces the terminal
 		// state to the registry/WS relay. The same holds when only an
 		// unauthenticated result arrived: the child's own records may be
 		// forged too.
-		t.OnSubagentDone(taskIdx, taskID, status)
+		emitDone(status)
+	} else {
+		// The child emitted its own authenticated terminal record; mark the
+		// callback consumed so a subsequent panic cannot fire a duplicate.
+		consumeDone()
 	}
 
 	// Process exited — result may still be valid (parseable final line

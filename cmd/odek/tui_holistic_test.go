@@ -85,3 +85,31 @@ func TestTUIAddAttachmentsFailureClearsBusy(t *testing.T) {
 		t.Fatal("b.info.Busy stayed true after second attachment failed in addAttachments")
 	}
 }
+
+func TestTUIOpenFailureReannouncesAttachedSession(t *testing.T) {
+	c := startTUI(t, "", nil)
+	defer c.quit()
+
+	// Create a session from blank state, then simulate a failed Open whose
+	// opening window drops an in-flight Session event before failing to load.
+	c.prompt("say #op1#")
+	c.rest()
+	if c.b.info.currentSessionID() == "" {
+		t.Fatal("expected first prompt to create a session")
+	}
+
+	// Simulate the UI having cleared/missed c.session before a failed Open.
+	c.mu.Lock()
+	c.session = ""
+	c.mu.Unlock()
+
+	c.open("20200101-nonexistent-session")
+	c.rest()
+
+	// Follow-up prompt must not emit tui.Text with c.session == "".
+	c.prompt("say #op2#")
+	c.rest()
+	if !strings.Contains(c.text(), "echo #op2# done") {
+		t.Fatalf("follow-up prompt failed after failed Open:\n%s", c.dump())
+	}
+}

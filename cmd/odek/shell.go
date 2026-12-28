@@ -409,7 +409,7 @@ func (t *shellTool) promptUserGated(cmd, description string, targets []string) e
 	approver := t.approver
 	if approver == nil {
 		ttyApprover := danger.NewTTYApprover(&t.dangerousConfig)
-		ttyApprover.Ctx = t.toolCtx()
+		ttyApprover.SetContext(t.toolCtx())
 		if t.trustedClasses != nil {
 			ttyApprover.SetTrustedClasses(t.trustedClasses)
 		}
@@ -419,7 +419,7 @@ func (t *shellTool) promptUserGated(cmd, description string, targets []string) e
 		t.approver = ttyApprover
 		approver = ttyApprover
 	} else if ttyApprover, ok := approver.(*danger.TTYApprover); ok {
-		ttyApprover.Ctx = t.toolCtx()
+		ttyApprover.SetContext(t.toolCtx())
 	}
 	t.trustedMu.Unlock()
 

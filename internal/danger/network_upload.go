@@ -570,16 +570,24 @@ func fileURLReadClass(rest string) RiskClass {
 	if u, err := url.Parse("file:" + rest); err == nil && u.Path != "" {
 		path = u.Path
 	} else {
-		trimmed := strings.TrimLeft(rest, "/")
-		if strings.HasPrefix(rest, "//") && !strings.HasPrefix(rest, "///") {
+		// curl strips ?query and #fragment even when they contain malformed
+		// percent-escapes that make Go's url.Parse fail.
+		raw := rest
+		if i := strings.IndexAny(raw, "?#"); i >= 0 {
+			raw = raw[:i]
+		}
+		trimmed := strings.TrimLeft(raw, "/")
+		if strings.HasPrefix(raw, "//") && !strings.HasPrefix(raw, "///") {
 			if _, after, ok := strings.Cut(trimmed, "/"); ok {
 				trimmed = after
 			}
 		}
 		path = "/" + strings.TrimLeft(trimmed, "/")
-		if decoded, err := url.PathUnescape(path); err == nil {
-			path = decoded
+		decoded, err := url.PathUnescape(path)
+		if err != nil {
+			return SystemWrite
 		}
+		path = decoded
 	}
 	path = filepath.Clean(path)
 	cls := classifyResourceToken(path)

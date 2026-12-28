@@ -545,9 +545,25 @@ func (a *TTYApprover) promptLocked(cls RiskClass, cmd, description string, readT
 	}
 }
 
+// SetContext updates the context used to cancel in-flight TTY prompts.
+func (a *TTYApprover) SetContext(ctx context.Context) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.Ctx = ctx
+	a.mu.Unlock()
+}
+
 func (a *TTYApprover) promptContext() context.Context {
-	if a != nil && a.Ctx != nil {
-		return a.Ctx
+	if a == nil {
+		return context.Background()
+	}
+	a.mu.Lock()
+	ctx := a.Ctx
+	a.mu.Unlock()
+	if ctx != nil {
+		return ctx
 	}
 	return context.Background()
 }

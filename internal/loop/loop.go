@@ -1446,7 +1446,6 @@ func (e *Engine) trimContext(ctx context.Context, messages []session.Message, to
 
 	head := e.headLen(messages)
 
-	// Pass 1 — graduated truncation: replace old, large tool results with a
 	if totalTokens <= budget {
 		e.lastEstimatedTotal = totalTokens
 		return messages

@@ -412,6 +412,11 @@ func FoldHomoglyphs(text string) string {
 		if !ok {
 			rep, ok = foldStyledRune(r)
 		}
+		if !ok && r == utf8.RuneError && size == 1 {
+			// Match `for _, r := range text` by replacing invalid UTF-8 bytes
+			// with U+FFFD rather than preserving raw invalid bytes.
+			rep, ok = utf8.RuneError, true
+		}
 		if ok {
 			if copied == 0 {
 				b.Grow(len(text))

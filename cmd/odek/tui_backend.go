@@ -468,6 +468,15 @@ func (b *tuiBackend) open(n int, id string) {
 	sess, err := b.env.Load().store.Load(id)
 	if err != nil {
 		b.put(tui.Opened{N: n, Error: "The session cannot be opened: " + danger.SanitizeForDisplay(err.Error())})
+		// While Open was in flight, the UI discarded any tui.Session emitted
+		// for a newly created session. Re-announce the session that remains
+		// attached so the UI and backend stay in sync.
+		if b.conv.sess != nil {
+			b.announced = b.conv.sess.ID
+			b.put(tui.Session{ID: b.conv.sess.ID, Title: shownTitle(b.conv.sess)})
+		} else {
+			b.announced = ""
+		}
 		return
 	}
 	b.conv.attach(sess)

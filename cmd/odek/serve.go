@@ -3735,9 +3735,6 @@ func (w *connWriteState) run(conn *golangws.Conn) {
 			_ = conn.SetWriteDeadline(time.Now().Add(timeout))
 		}
 		sendErr := golangws.Message.Send(conn, payload)
-		if timeout > 0 {
-			_ = conn.SetWriteDeadline(time.Time{})
-		}
 
 		w.mu.Lock()
 		w.sendingSince = time.Time{}

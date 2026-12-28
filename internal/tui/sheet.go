@@ -238,9 +238,10 @@ func (s *approvalSheet) draw(u *UI, v ktui.View, focus bool) {
 	where.PrintFit(2, 0, th.quiet, facts)
 
 	if s.held != "" {
-		if d := now.Sub(s.heldAt); d < holdFor {
-			u.after(holdFor - d)
-		}
+		// Always schedule a follow-up tick while held (u.after clamps <=0 to a
+		// short non-zero delay) so a mid-frame expiry between settleHeldApproval
+		// and draw can never leave the sheet frozen waiting for another event.
+		u.after(holdFor - now.Sub(s.heldAt))
 	}
 	keys.CutLeft(2)
 	st := th.quiet

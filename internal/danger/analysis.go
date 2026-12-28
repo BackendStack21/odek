@@ -824,13 +824,33 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 				}
 			}
 			if (stageCwd != cwd || !cwdKnown || state.uncertain) && !displayVerbs[name] {
-				for _, tok := range inner[1:] {
+				skipPattern := patternOperandVerbs[name]
+				if skipPattern {
+					for _, t := range inner[1:] {
+						if t == "-e" || t == "--regexp" || strings.HasPrefix(t, "--regexp=") || t == "-f" || t == "--file" {
+							skipPattern = false
+							break
+						}
+					}
+				}
+				filterWords := jqNonFileOperands(name, inner)
+				for idx, tok := range inner[1:] {
 					if tok == "" || strings.HasPrefix(tok, "-") || strings.ContainsAny(tok, " \t{}()") || isRedirectToken(tok) {
 						continue
 					}
 					if !cwdKnown || state.uncertain {
 						result.add(Unknown)
 					} else {
+						prev := inner[idx]
+						isNonFile := filterWords[idx+1] || nameMatchOptions[prev] ||
+							(patternOperandVerbs[name] && (prev == "-e" || prev == "--regexp"))
+						if !isNonFile && skipPattern {
+							skipPattern = false
+							isNonFile = true
+						}
+						if isNonFile {
+							continue
+						}
 						resolved := resolveInDirectory(tok, stageCwd)
 						result.add(classifyResourceToken(resolved))
 						if !metadataOnlyVerbs[name] && credentialPathToken(resolved) {

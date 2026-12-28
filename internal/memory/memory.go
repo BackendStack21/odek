@@ -762,19 +762,24 @@ func (m *MemoryManager) maybeConsolidateAtCap(target string, mutated bool) {
 	m.RunBackground(func() {
 		failed := false
 		defer func() {
-			m.capConsolidateInFlight.Store(false)
 			if failed {
-				// Clear pending bits rather than spinning endlessly on persistent
-				// preview/apply errors; the next AddFact crossing will re-arm.
+				// Clear pending bits BEFORE releasing inFlight so a newly
+				// launched pass's pending triggers cannot be erased.
 				m.consumeCapPending()
+				m.capConsolidateInFlight.Store(false)
 				return
 			}
+			m.capConsolidateInFlight.Store(false)
 			// A trigger that arrived between the final consume and this
 			// release set its bit while inFlight still read true (its CAS
 			// failed) — it would strand until the next crossing. Re-check
-			// and relaunch using the pending target; cooldown gates repeats.
+			// and relaunch using the pending target; preserve any other
+			// pending target bit in the mask so it isn't dropped.
 			if mask := m.consumeCapPending(); mask != 0 {
 				if next, ok := takeOverPending(mask, target); ok {
+					if rem := mask &^ capTargetBit(next); rem != 0 {
+						m.capConsolidatePending.Or(rem)
+					}
 					m.maybeConsolidateAtCap(next, true)
 				}
 			}

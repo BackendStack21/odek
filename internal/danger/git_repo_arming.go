@@ -67,7 +67,7 @@ var gitVerbArmMask = map[string]gitArmKind{
 	"gc":          armHooks,
 	"rebase":      armHooks | armFsmonitor | armFilter | armMergeDriver | armGPG,
 	"cherry-pick": armHooks | armFsmonitor | armFilter | armMergeDriver | armGPG,
-	"am":          armHooks | armFsmonitor | armFilter | armMergeDriver,
+	"am":          armHooks | armFsmonitor | armFilter | armMergeDriver | armGPG,
 	"worktree":    armHooks | armFsmonitor | armFilter,
 	"submodule":   armHooks | armFsmonitor | armFilter | armSubmoduleExec | armRemoteExec,
 	"log":         armTextconv | armGPG,
@@ -627,8 +627,24 @@ func gitCredentialHelperIsBenign(value string) bool {
 		return false
 	}
 	switch fields[0] {
-	case "osxkeychain", "cache", "store", "libsecret", "manager", "manager-core", "wincred", "gnome-keyring":
-		return true
+	case "cache":
+		// Only bare "cache" or "cache --timeout=<digits>" / "cache --timeout <digits>";
+		// flags such as --socket=... can point at an attacker-controlled socket.
+		if len(fields) == 1 {
+			return true
+		}
+		if len(fields) == 2 {
+			if secs, ok := strings.CutPrefix(fields[1], "--timeout="); ok && isAllDigits(secs) {
+				return true
+			}
+		}
+		if len(fields) == 3 && fields[1] == "--timeout" && isAllDigits(fields[2]) {
+			return true
+		}
+		return false
+	case "osxkeychain", "store", "libsecret", "manager", "manager-core", "wincred", "gnome-keyring":
+		// Require no extra flags (e.g. store --file=~/.ssh/authorized_keys).
+		return len(fields) == 1
 	}
 	return false
 }
@@ -716,6 +732,10 @@ func (a *gitRepoArms) record(name, value string) {
 		}
 	case name == "gpg.program" || (strings.HasPrefix(name, "gpg.") && strings.HasSuffix(name, ".program")):
 		if value != "" && !gitGPGProgramIsBenign(value) {
+			a.kinds |= armGPG
+		}
+	case name == "gpg.ssh.defaultkeycommand":
+		if value != "" {
 			a.kinds |= armGPG
 		}
 	}

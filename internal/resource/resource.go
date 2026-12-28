@@ -729,17 +729,28 @@ func (s *SessionResolver) Load(ctx context.Context, id string) (string, error) {
 	// Same hardening as FileResolver.Load: resolve symlinks in the path and
 	// refuse anything that escapes the sessions dir — a planted symlink
 	// (sessions/x.json -> ~/.ssh/id_ed25519) must not inline arbitrary
-	// files into model context. O_NOFOLLOW atomically rejects a symlinked
-	// final component (no Lstat/open TOCTOU).
+	// files into model context. Open through os.OpenRoot with O_NOFOLLOW to
+	// enforce root containment and reject symlinked final components without
+	// an Lstat/open TOCTOU.
+	name := filepath.Base(id + ".json")
+	if name != id+".json" || strings.ContainsAny(id, "/\\") || strings.Contains(id, "..") {
+		return "", fmt.Errorf("resource: invalid session ID: %q", id)
+	}
 	resolvedDir, dirErr := filepath.EvalSymlinks(s.dir)
 	if dirErr != nil {
 		return "", dirErr
 	}
-	directTarget := filepath.Join(resolvedDir, id+".json")
-	if !pathutil.WithinRoot(resolvedDir, directTarget) {
-		return "", fmt.Errorf("resource: session file escapes sessions dir: %q", id)
+	root, err := os.OpenRoot(resolvedDir)
+	if err != nil {
+		return "", err
 	}
-	fd, err := os.OpenFile(directTarget, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	defer root.Close()
+	if info, lerr := root.Lstat(name); lerr != nil {
+		return "", lerr
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("resource: session file is not a regular file")
+	}
+	fd, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}

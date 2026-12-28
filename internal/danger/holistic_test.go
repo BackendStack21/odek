@@ -1,8 +1,10 @@
 package danger
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -133,5 +135,107 @@ func TestPromptBatchFrictionFirstTryRecordsBatchClasses(t *testing.T) {
 	ttyApprovalMu.Unlock()
 	if n < 2 {
 		t.Fatalf("friction-mode first-try approve recorded only %d SystemWrite approvals, want >= 2", n)
+	}
+}
+
+func TestAdversarialDangerRegressions(t *testing.T) {
+	// #1: Concurrent SetContext + promptContext must be race-free under -race.
+	a := NewTTYApprover(&DangerousConfig{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				a.SetContext(context.Background())
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				_ = a.promptContext()
+			}
+		}()
+	}
+	wg.Wait()
+
+	// #3: file:// URLs with malformed %ZZ in fragment/query must still strip
+	// fragment/query and detect credential paths.
+	t.Setenv("HOME", "/Users/alice")
+	for _, cmd := range []string{
+		"curl 'file:///Users/alice/.env#%ZZ'",
+		"curl 'file:///Users/alice/.env?%ZZ'",
+		"curl 'file:///Users/alice/.netrc#%ZZ'",
+		"curl 'file:///Users/alice/secrets/prod.yaml#%ZZ.go'",
+	} {
+		if got := Classify(cmd); got != SystemWrite {
+			t.Errorf("Classify(%q) = %s, want %s", cmd, got, SystemWrite)
+		}
+	}
+
+	// #4 & #5: pipeFedReadsSecretTree with option values/redirects in secret cwd,
+	// and findStartPoints with repeated -f, GNU -D <arg>, and combined BSD flags.
+	// Use a real directory for HOME so `cd ~` resolves state.cwd rather than
+	// marking cwd uncertain due to ENOENT.
+	realHome := t.TempDir()
+	t.Setenv("HOME", realHome)
+	for _, cmd := range []string{
+		"cd ~ && rg --files -g '*' | xargs cat",
+		"cd ~ && fd -t f | xargs cat",
+		"cd ~ && grep -rl foo | xargs cat",
+		"cd ~ && tree -L 2 -fi | xargs cat",
+		"cd ~ && rg --files 2> /dev/null | xargs cat",
+		"find -f /tmp -f ~ -exec cat {} +",
+		"cd ~ && find -D stat -type f | xargs cat",
+		"find -Lx ~ -exec cat {} +",
+	} {
+		if !hasEffect(cmd, SystemWrite) {
+			t.Errorf("Analyze(%q).Effects = %v, want to include %s", cmd, Analyze(cmd).Effects, SystemWrite)
+		}
+	}
+
+	// #6: gitCredentialHelperIsBenign rejects extra flags; gpg.ssh.defaultKeyCommand
+	// and git am arm GPG.
+	for _, cfg := range []struct {
+		content string
+		cmd     string
+	}{
+		{"[credential]\n\thelper = store --file=/Users/victim/.ssh/authorized_keys\n", "fetch"},
+		{"[credential]\n\thelper = cache --socket=/tmp/evil.sock\n", "fetch"},
+		{"[gpg \"ssh\"]\n\tdefaultKeyCommand = sh -c id\n", "commit -m msg"},
+		{"[gpg]\n\tprogram = /tmp/evil-gpg\n", "am patch.mbox"},
+	} {
+		repo := t.TempDir()
+		gitDir := filepath.Join(repo, ".git")
+		if err := os.MkdirAll(gitDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(cfg.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		full := "git -C " + repo + " " + cfg.cmd
+		if !hasEffect(full, CodeExecution) {
+			t.Errorf("Analyze(%q).Effects = %v with config %q, want to include %s", full, Analyze(full).Effects, cfg.content, CodeExecution)
+		}
+	}
+
+	// #10: Pattern operands and -name predicates after cd must NOT false-positive.
+	repoDir := t.TempDir()
+	for _, cmd := range []string{
+		"cd " + repoDir + " && grep .env README.md",
+		"cd " + repoDir + " && rg id_rsa src/",
+		"cd " + repoDir + " && find . -name .env",
+	} {
+		if got := Classify(cmd); got >= SystemWrite {
+			t.Errorf("Classify(%q) = %s, want below %s", cmd, got, SystemWrite)
+		}
+	}
+
+	// #13: FoldHomoglyphs replaces invalid UTF-8 bytes with U+FFFD (matching range).
+	if got := FoldHomoglyphs("ab\xffcd"); got != "ab\ufffdcd" {
+		t.Errorf("FoldHomoglyphs invalid UTF-8 = %q, want %q", got, "ab\ufffdcd")
 	}
 }
