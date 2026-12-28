@@ -374,6 +374,13 @@ func TestTUIImpatient(t *testing.T) {
 		tuiHome(t)
 		llm := tuiLLM(t)
 		v := newTerminal(t)
+		// The kernel drops output that was not read yet when ctrl+c arrives,
+		// which at this rate can be all that odek says at the end.
+		stty := exec.Command("stty", "noflsh")
+		stty.Stdin = v.slave
+		if out, err := stty.CombinedOutput(); err != nil {
+			t.Fatalf("stty: %v: %s", err, out)
+		}
 		v.run(leader, []string{"DEEPSEEK_API_KEY=sk-mock", "ODEK_BASE_URL=" + llm.URL, "ODEK_NO_SANDBOX=1"})
 		v.until("What should odek do?", "HOST")
 		v.press("slow #a1#\r")
