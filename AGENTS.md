@@ -344,6 +344,8 @@ go test -fuzz=FuzzParseExternalRefFlag -fuzztime=30s ./cmd/odek/
 go test -fuzz=FuzzClampProjectLimits -fuzztime=30s ./internal/config/
 # Full-screen interface: random events and keys against the UI, random calls against its backend
 go test -run '^$' -fuzz=FuzzUI -fuzztime=60s -fuzzminimizetime=1x ./internal/tui/            # + FuzzDropped
+SHELL_ORACLE=250000 go test -run TestShellVerifiesIsTrue ./internal/loop/          # real shells against the check rules
+DANGER_ORACLE=60s go test -run TestSafeRunsNothingElse ./internal/danger/          # real shells against the classifier
 go test -race -run '^$' -fuzz=FuzzTUIBackend -fuzztime=60s -fuzzminimizetime=1x ./cmd/odek/
 TUI_MONKEY=7 go test -run TestTUIMonkey -v ./cmd/odek/                 # a minute of random keys in a real terminal
 # Classifier monotonicity targets (run with a non-root HOME, see below)

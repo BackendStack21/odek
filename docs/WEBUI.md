@@ -915,7 +915,12 @@ path — no deltas fire and the bulk events return. See docs/STREAMING.md.
 The loop can ask the model again after it has already produced a
 final-looking answer: the **completion nudge** (open plan steps, a mutation
 not followed by a check, or pending plan checks) and the hint-mode
-**verification retry** (see `verify` in docs/CONFIG.md). With streaming on,
+**verification retry** (see `verify` in docs/CONFIG.md). A change counts as
+checked once the changed file is read again, or once a recognised test, build
+or lint command (`go test ./...`, `npm test`, `make check`) succeeds after it.
+Its exit status must show the result: `go test ./... | tail` checks nothing. A
+later failure undoes that. Commands that only read (`ls`, `git status`) make no
+difference, and any other command counts as a change. With streaming on,
 the first answer has already reached the client, so the server sends
 `answer_superseded` before the next call starts. Clients fold the text
 streamed since the last tool call or reasoning block into a collapsed draft

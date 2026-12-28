@@ -414,14 +414,19 @@ type Engine struct {
 	// confident all-clear cannot misreport side effects that already
 	// happened. Reset at runLoop entry; only touched from the loop
 	// goroutine.
-	runMutations        []string
-	effectBody          effectBodyCache
-	runTaint            atomic.Pointer[ingestTaint] // current/last run's ingest state (taint.go)
-	durableTranscript   []session.Message
-	durableIndex        session.CheckpointIndex // ID -> position in durableTranscript
-	activeTurnID        string
-	invocationTurnID    string
+	runMutations      []string
+	effectBody        effectBodyCache
+	runTaint          atomic.Pointer[ingestTaint] // current/last run's ingest state (taint.go)
+	durableTranscript []session.Message
+	durableIndex      session.CheckpointIndex // ID -> position in durableTranscript
+	activeTurnID      string
+	invocationTurnID  string
+	// pendingVerification holds the changed paths that nothing has verified
+	// yet, "*" for a command that may have changed anything.
+	// checkedVerification holds those that only a passed check has verified:
+	// they are pending again when a later one fails.
 	pendingVerification map[string]bool
+	checkedVerification map[string]bool
 
 	// completionNudged is the one-shot completion-nudge flag: a tool-less
 	// assistant turn with open plan steps or uncaught mutations gets one
@@ -2883,6 +2888,7 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 	e.runMutations = nil
 	e.effectBody = effectBodyCache{}
 	e.pendingVerification = nil
+	e.checkedVerification = nil
 	e.completionNudged = false
 	e.sawReadAfterMutation = false
 	// Verification-pass state is per-run: a reused engine (REPL, serve,
@@ -4021,7 +4027,9 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 			if !results[i].errored {
 				e.recordMutation(tc.Function.Name, tc.Function.Arguments, output)
 			}
-			e.recordReadCheck(tc.Function.Name, tc.Function.Arguments, output, results[i].errored)
+			if !results[i].denied && !results[i].notRun {
+				e.recordReadCheck(tc.Function.Name, tc.Function.Arguments, output, results[i].errored)
+			}
 
 			// Tool results: only shown in verbose mode.
 			if e.narrator == nil && e.renderer != nil && e.interactionMode != "off" {

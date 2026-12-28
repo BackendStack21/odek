@@ -150,6 +150,9 @@ var readCheckToolNames = map[string]bool{
 // recordReadCheck marks that a successful read-only check ran after the
 // latest mutation. Failed calls never count. Mutating shell stays a mutation.
 func (e *Engine) recordReadCheck(name, args, output string, errored bool) {
+	if errored && strings.HasPrefix(output, "error: operation denied") {
+		return // it was refused, so nothing ran
+	}
 	e.recordVerificationEffects(name, args, errored)
 }
 

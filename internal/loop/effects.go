@@ -2,6 +2,7 @@ package loop
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -129,8 +130,23 @@ func effectConflict(a, b callEffects) bool {
 	return false
 }
 
+// recordVerificationEffects keeps track of the changes that nothing has
+// verified yet. A change is verified by reading what was changed, or by a
+// check that passes after it: tests, a build, a linter.
 func (e *Engine) recordVerificationEffects(name, args string, failed bool) {
+	effect := shellReads
+	if name == "shell" || name == "terminal" {
+		effect = shellEffectOf(args)
+	}
 	if failed {
+		// What an earlier check showed no longer holds.
+		if effect != shellReads {
+			for p := range e.checkedVerification {
+				e.pendingVerification[p] = true
+			}
+			e.checkedVerification = nil
+			e.sawReadAfterMutation = len(e.pendingVerification) == 0
+		}
 		return
 	}
 	tc := session.ToolCall{}
@@ -140,19 +156,25 @@ func (e *Engine) recordVerificationEffects(name, args string, failed bool) {
 	if e.pendingVerification == nil {
 		e.pendingVerification = make(map[string]bool)
 	}
-	if len(fx.writes) > 0 {
-		for _, p := range fx.writes {
-			e.pendingVerification[p] = true
-		}
+	for _, p := range fx.writes {
+		e.pendingVerification[p] = true
 	}
-	if fx.unknown && (name == "shell" || name == "terminal") {
+	switch effect {
+	case shellChanges:
 		e.pendingVerification["*"] = true
+	case shellVerifies:
+		if e.checkedVerification == nil {
+			e.checkedVerification = make(map[string]bool)
+		}
+		maps.Copy(e.checkedVerification, e.pendingVerification)
+		clear(e.pendingVerification)
 	}
 	// Only checks of concrete changed resources satisfy verification. Broad
 	// search or unrelated reads cannot erase unverified effects.
 	for _, p := range fx.reads {
 		if p != "*" {
 			delete(e.pendingVerification, p)
+			delete(e.checkedVerification, p)
 		}
 	}
 	e.sawReadAfterMutation = len(e.pendingVerification) == 0
