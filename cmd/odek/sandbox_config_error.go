@@ -156,3 +156,11 @@ func projectComposeRequest(o config.ProjectSandboxOverride) string {
 	}
 	return o.ComposeProject
 }
+
+// sandboxSetupError marks an agent that could not be built because its
+// sandbox did not start, so an interactive surface can tell the operator
+// what the choices are.
+type sandboxSetupError struct{ err error }
+
+func (e *sandboxSetupError) Error() string { return "sandbox: " + e.err.Error() }
+func (e *sandboxSetupError) Unwrap() error { return e.err }

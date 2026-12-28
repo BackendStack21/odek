@@ -1,8 +1,8 @@
 # Getting Started
 
-Install **odek** (the agent engine), configure it with a **GLM 5.3 Flash** subscription from **z.ai**, and — optionally — add **bodek**, a polished terminal UI on top.
+Install **odek** (the agent engine), configure it with a **GLM 5.3 Flash** subscription from **z.ai**, and start it.
 
-odek is a single static Go binary (<15 MB, instant startup). No Python, no Node, no framework — one binary and an API key is the whole install.
+odek is a single static Go binary (~20 MB, instant startup). No Python, no Node, no framework — one binary and an API key is the whole install.
 
 ---
 
@@ -10,7 +10,7 @@ odek is a single static Go binary (<15 MB, instant startup). No Python, no Node,
 
 | Requirement | Notes |
 |---|---|
-| macOS or Linux | Prebuilt binaries, amd64 & arm64. Windows: build from source with Go |
+| macOS or Linux | Prebuilt binaries, amd64 & arm64. On Windows, use WSL |
 | A z.ai API key | From the [GLM Coding Plan](https://z.ai/subscribe) subscription or pay-as-you-go. Create/manage keys at [z.ai Open Platform](https://z.ai/manage-apikey/apikey-list) |
 | Go ≥ 1.27 | *Only* if installing from source. Not needed for prebuilt binaries |
 | Docker | *Optional* — enables the default-on sandbox. Skip it with `ODEK_NO_SANDBOX=1` (see [Step 4](#4-sandbox-docker-optional)) |
@@ -173,94 +173,40 @@ unsandboxed execution fatal instead. Full model: [docs/SANDBOXING.md](docs/SANDB
 
 ## 5. First run
 
+Go to a project and start odek:
+
+```bash
+cd my-project
+odek
+```
+
+The full-screen interface opens, with `glm-5.3-flash` at the bottom right.
+Write what you want and press enter, for example *"List the Go files here and
+count their lines"*. `ctrl+p` lists all commands, `/help` the keys,
+`@` completes files, `ctrl+v` attaches an image from the clipboard, and
+`ctrl+c` stops. It runs in-process: no server, no port, no token.
+More in [docs/TUI.md](docs/TUI.md).
+
+One task and one answer, for scripts and pipes:
+
 ```bash
 odek run "List the Go files in this directory and count their total lines"
 ```
 
-You should see `glm-5.3-flash` in the run header and a short ReAct
-trace: think → act → answer.
-
-Interactive session:
-
-```bash
-odek repl
-```
-
-Web UI (streams tokens, tools, approvals in the browser):
-
-```bash
-odek serve
-# → prints a token URL like http://127.0.0.1:8080/?token=…
-```
-
-`odek serve` binds to `127.0.0.1:8080` by default (`--addr` to change) and
-never exposes itself beyond loopback unless explicitly configured.
-
 ---
 
-## 6. Optional: bodek — the terminal UI
+## 6. Optional: other interfaces
 
-[bodek](https://github.com/BackendStack21/bodek) is a Bubble Tea TUI that
-launches (or attaches to) an `odek serve` instance and renders the agent's
-live stream — reasoning, tokens, tool calls, approval prompts — with themes
-and desktop notifications. It is a **pure front-end**: every agent behaviour
-still comes from odek itself.
+`odek` covers what most people need. Two more are there for other cases:
 
-```bash
-# Install the TUI (odek is already installed — bodek needs it on PATH)
-go install github.com/BackendStack21/bodek/cmd/bodek@latest
-```
-
-Prebuilt binaries are on the
-[bodek releases page](https://github.com/BackendStack21/bodek/releases)
-(Linux/macOS/Windows, amd64 & arm64, with `checksums.txt`):
-
-```bash
-OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-LATEST=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
-  https://github.com/BackendStack21/bodek/releases/latest)
-TAG=${LATEST##*/}
-VERSION=${TAG#v}
-ASSET="bodek_${VERSION}_${OS}_${ARCH}.tar.gz"
-TMP=$(mktemp -d)
-curl -fsSL -o "${TMP}/${ASSET}" \
-  "https://github.com/BackendStack21/bodek/releases/download/${TAG}/${ASSET}"
-curl -fsSL -o "${TMP}/checksums.txt" \
-  "https://github.com/BackendStack21/bodek/releases/download/${TAG}/checksums.txt"
-if command -v sha256sum >/dev/null; then
-  (cd "${TMP}" && grep "  ${ASSET}$" checksums.txt | sha256sum -c -)
-else
-  (cd "${TMP}" && grep "  ${ASSET}$" checksums.txt | shasum -a 256 -c -)
-fi
-tar -xzf "${TMP}/${ASSET}" -C "${TMP}" bodek
-mkdir -p "${HOME}/.local/bin"
-install -m 755 "${TMP}/bodek" "${HOME}/.local/bin/bodek"
-rm -rf "${TMP}"
-export PATH="${HOME}/.local/bin:${PATH}"
-```
-
-Start chatting:
-
-```bash
-bodek                # spawns odek serve itself and connects
-```
-
-Useful flags:
-
-```bash
-bodek --sandbox                        # force tool calls into odek's Docker sandbox
-bodek --url 'http://127.0.0.1:8080/?token=…'   # attach to an already-running odek serve
-bodek --theme ember-light              # start with a theme (/theme switches live)
-bodek --notify                         # desktop notifications on turn/approval events
-bodek --mouse                          # mouse-wheel scrolling (blocks text selection)
-```
+- `odek serve` opens the agent in a browser ([Web UI](docs/WEBUI.md)), and serves other clients through its API.
+- [bodek](https://github.com/BackendStack21/bodek) is a terminal client for `odek serve`, made before odek had an interface of its own. It is still useful to attach to a server that is already running. Its README tells how to install it.
 
 ---
 
 ## Keeping things up to date
 
-Both tools self-upgrade from their GitHub Releases. Each run downloads the
+odek upgrades itself from GitHub Releases. Each run downloads the
 latest release, verifies it against the release's `checksums.txt`
 (SHA-256), and replaces the running binary atomically — no manual download,
 no package manager. `odek upgrade` also verifies the Sigstore signature on
@@ -269,10 +215,9 @@ refuses to install when it does not verify.
 
 ```bash
 odek upgrade          # update odek to the latest release
-bodek upgrade         # update bodek to the latest release
 ```
 
-Both commands detect the current version and report that it is already up to
+It detects the current version and reports that it is already up to
 date when nothing newer exists. To preview without touching the binary:
 
 ```bash
@@ -284,9 +229,7 @@ Notes:
 - The upgrade replaces the binary **wherever it lives** — `~/.local/bin`
   from the one-liner install or `~/go/bin` from `go install`. If you prefer
   the source route instead, `go install …@latest` is equivalent.
-- Upgrade **odek first, then bodek**: bodek is only a front-end for odek's
-  serve protocol, so it always benefits from the engine's new behaviour.
-- `--check` is odek-only; bodek's upgrade has no flags.
+- If you use bodek as well, upgrade odek first.
 - If `odek upgrade` reports a GitHub **403**, the anonymous API quota (or
   an IP block) rejected the lookup. Retry, or set `GITHUB_TOKEN` /
   `GH_TOKEN` (`gh auth token`). odek also falls back to the HTML
@@ -342,4 +285,4 @@ provider streams** — z.ai throttles around 5 concurrent streams and
 - [docs/CLI.md](docs/CLI.md) — command reference
 - [docs/SUBAGENTS.md](docs/SUBAGENTS.md) — parallel sub-agents (`delegate_tasks`)
 - [docs/SECURITY.md](docs/SECURITY.md) — approval system, sandbox, and the prompt-injection defenses you're benefiting from
-- [bodek README](https://github.com/BackendStack21/bodek) — full TUI feature list
+- [docs/TUI.md](docs/TUI.md) — the terminal interface: keys, commands, attachments, approvals

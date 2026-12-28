@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -56,17 +57,8 @@ func handleSchedules(home string) http.HandlerFunc {
 			}
 			next := map[string]time.Time{}
 			for _, j := range jobs {
-				if !j.Enabled {
-					continue
-				}
-				loc := time.UTC
-				if j.Timezone != "" {
-					if l, e := time.LoadLocation(j.Timezone); e == nil {
-						loc = l
-					}
-				}
-				if expr, e := schedule.ParseInLocation(j.Cron, loc); e == nil {
-					next[j.ID] = expr.Next(time.Now())
+				if at := nextFire(j); !at.IsZero() {
+					next[j.ID] = at
 				}
 			}
 			writeAPIJSON(w, 200, map[string]any{"jobs": jobs, "states": states, "next": next, "execution_host": "schedule daemon or Telegram", "host_health": schedule.ReadHostHealth(home, time.Now())})
@@ -93,32 +85,57 @@ func handleSchedules(home string) http.HandlerFunc {
 			http.Error(w, "invalid schedule", 400)
 			return
 		}
-		// Characters, not bytes: the editor's maxLength counts UTF-16 units,
-		// never fewer than the characters, so everything it accepts fits.
-		if utf8.RuneCountInString(job.Task) > 32000 || utf8.RuneCountInString(job.Name) > 200 {
-			http.Error(w, "schedule too large", 400)
-			return
-		}
-		if id != "" {
-			old, found, e := store.Get(id)
-			if e != nil || !found {
-				http.Error(w, "schedule not found", 404)
-				return
-			}
-			job.ID = id
-			job.CreatedAt = old.CreatedAt
-			err = store.Put(job)
-		} else {
-			job.ID = ""
-			job.CreatedAt = time.Time{}
-			job, err = store.Add(job)
-		}
+		job, err = saveSchedule(store, id, job)
 		if err != nil {
-			http.Error(w, err.Error(), 400)
+			code := 400
+			if errors.Is(err, errScheduleNotFound) {
+				code = 404
+			}
+			http.Error(w, err.Error(), code)
 			return
 		}
 		writeAPIJSON(w, 200, job)
 	}
+}
+
+// nextFire returns when an enabled job fires next, or the zero time.
+func nextFire(j schedule.Job) time.Time {
+	if !j.Enabled {
+		return time.Time{}
+	}
+	loc := time.UTC
+	if j.Timezone != "" {
+		if l, err := time.LoadLocation(j.Timezone); err == nil {
+			loc = l
+		}
+	}
+	expr, err := schedule.ParseInLocation(j.Cron, loc)
+	if err != nil {
+		return time.Time{}
+	}
+	return expr.Next(time.Now())
+}
+
+var errScheduleNotFound = errors.New("schedule not found")
+
+// saveSchedule stores a job that the operator edited: a new one if id is
+// empty, or else in place of the one with that id.
+func saveSchedule(store *schedule.Store, id string, job schedule.Job) (schedule.Job, error) {
+	// Characters, not bytes: the editor's maxLength counts UTF-16 units,
+	// never fewer than the characters, so everything it accepts fits.
+	if utf8.RuneCountInString(job.Task) > 32000 || utf8.RuneCountInString(job.Name) > 200 {
+		return job, errors.New("schedule too large")
+	}
+	if id == "" {
+		job.ID, job.CreatedAt = "", time.Time{}
+		return store.Add(job)
+	}
+	old, found, err := store.Get(id)
+	if err != nil || !found {
+		return job, errScheduleNotFound
+	}
+	job.ID, job.CreatedAt = id, old.CreatedAt
+	return job, store.Put(job)
 }
 
 // Maintenance uses only the operator-resolved policy; request bodies cannot

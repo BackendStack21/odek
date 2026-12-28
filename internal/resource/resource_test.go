@@ -853,3 +853,62 @@ func TestFileResolverSearch_DoesNotFollowSymlinksForMetadata(t *testing.T) {
 		t.Errorf("expected resource ID %q, got %q", "@leak.txt", res.ID)
 	}
 }
+
+func TestFileResolverMatch(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	write := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"zeta.go", "docs/Guide.md", "internal/guide/zeta_test.go", "node_modules/zeta.js", ".git/zeta", ".env", "id_rsa"} {
+		write(filepath.Join(root, name))
+	}
+	write(filepath.Join(outside, "zeta-secret"))
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "zeta-secret"), filepath.Join(root, "zeta-link")); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFileResolver(root)
+	for query, want := range map[string]string{
+		"":                             "zeta.go docs/Guide.md internal/guide/zeta_test.go",
+		"ZETA":                         "zeta.go internal/guide/zeta_test.go",
+		"guide":                        "docs/Guide.md internal/guide/zeta_test.go",
+		"docs/":                        "docs/Guide.md",
+		"de/zeta":                      "internal/guide/zeta_test.go",
+		"..":                           "",
+		"/etc":                         "",
+		"*":                            "",
+		"../" + filepath.Base(outside): "",
+	} {
+		found, err := f.Match(context.Background(), query, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, r := range found {
+			names = append(names, r.Label)
+			if _, err := f.Load(context.Background(), strings.TrimPrefix(r.ID, "@")); err != nil {
+				t.Errorf("%s is offered but not readable: %v", r.ID, err)
+			}
+		}
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("%q: %q, want %q", query, got, want)
+		}
+	}
+	if found, _ := f.Match(context.Background(), "", 1); len(found) != 1 {
+		t.Errorf("%d found, limit 1", len(found))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := f.Match(ctx, "", 10); err == nil {
+		t.Error("it goes on after it was cancelled")
+	}
+}

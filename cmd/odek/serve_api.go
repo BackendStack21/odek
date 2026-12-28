@@ -148,23 +148,7 @@ func handleSessionListPaged(store *session.Store) http.HandlerFunc {
 			sessions[i].AuthToken = ""
 		}
 
-		if q != "" {
-			filtered := sessions[:0]
-			for _, s := range sessions {
-				hay := strings.ToLower(s.Task + " " + s.Model + " " + s.ID)
-				if strings.Contains(hay, q) {
-					filtered = append(filtered, s)
-				}
-			}
-			sessions = filtered
-		}
-
-		// Pinned sessions float to the top (presentation only; store order
-		// stays updated-desc). Stable sort keeps recency order within each
-		// group, including across pagination windows.
-		sort.SliceStable(sessions, func(i, j int) bool {
-			return sessions[i].Pinned && !sessions[j].Pinned
-		})
+		sessions = arrangeSessions(sessions, q)
 		if !paged {
 			if sessions == nil {
 				sessions = []session.Session{}
@@ -193,6 +177,27 @@ func handleSessionListPaged(store *session.Store) http.HandlerFunc {
 			"query":    q,
 		})
 	}
+}
+
+// arrangeSessions keeps the sessions that match the lower-case query q and
+// floats the pinned ones to the top (presentation only; store order stays
+// updated-desc). The stable sort keeps recency order within each group,
+// including across pagination windows. It reuses the slice.
+func arrangeSessions(sessions []session.Session, q string) []session.Session {
+	if q != "" {
+		filtered := sessions[:0]
+		for _, s := range sessions {
+			hay := strings.ToLower(s.Task + " " + s.Model + " " + s.ID)
+			if strings.Contains(hay, q) {
+				filtered = append(filtered, s)
+			}
+		}
+		sessions = filtered
+	}
+	sort.SliceStable(sessions, func(i, j int) bool {
+		return sessions[i].Pinned && !sessions[j].Pinned
+	})
+	return sessions
 }
 
 func parseIntDefault(s string, def int) int {
@@ -227,14 +232,19 @@ func handleSessionExport(sess *session.Session, format string, w http.ResponseWr
 	case "json":
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=odek-session-%s.json", shortID(sess.ID)))
-		// The export is meant to be shareable — the session-scoped auth
-		// token must never appear in it.
-		sanitized := *sess
-		sanitized.AuthToken = ""
-		_ = json.NewEncoder(w).Encode(&sanitized)
+		_ = json.NewEncoder(w).Encode(exportSessionRecord(sess))
 	default:
 		http.Error(w, "unsupported format (md|json)", http.StatusBadRequest)
 	}
+}
+
+// exportSessionRecord returns the raw record of a session for export. The
+// export is meant to be shareable — the session-scoped auth token must never
+// appear in it.
+func exportSessionRecord(sess *session.Session) *session.Session {
+	sanitized := *sess
+	sanitized.AuthToken = ""
+	return &sanitized
 }
 
 func shortID(id string) string {
@@ -492,6 +502,54 @@ func splitFactEntries(content string) []string {
 	return out
 }
 
+// memoryView is the durable memory as the operator reviews it.
+type memoryView struct {
+	User, Env       []string
+	UserCap, EnvCap int
+	Episodes        int
+	Pending         []pendingEpisodeView
+}
+
+func readMemoryView(memoryDir string, cfg memory.MemoryConfig) (memoryView, error) {
+	userFacts, envFacts, err := newServeMemoryManager(memoryDir, cfg).ReadFacts()
+	if err != nil {
+		return memoryView{}, err
+	}
+	v := memoryView{
+		User:    splitFactEntries(userFacts),
+		Env:     splitFactEntries(envFacts),
+		UserCap: factCap(cfg.FactsLimitUser, 4000),
+		EnvCap:  factCap(cfg.FactsLimitEnv, 8000),
+		Pending: []pendingEpisodeView{},
+	}
+	episodes := memory.NewEpisodeStore(memoryDir, nil)
+	if pending, err := episodes.PendingReview(); err == nil {
+		for _, ep := range pending {
+			v.Pending = append(v.Pending, newPendingEpisodeView(episodes, ep))
+		}
+	}
+	if idx, err := episodes.ReadIndex(); err == nil {
+		v.Episodes = len(idx)
+	}
+	return v, nil
+}
+
+// addMemoryFact appends a fact through the unsafe-content filter and the
+// configured guard, like the agent's memory tool.
+func addMemoryFact(memoryDir string, cfg memory.MemoryConfig, gcfg guard.Config, target, content string) error {
+	mm := newServeMemoryManager(memoryDir, cfg)
+	closeGuard, err := attachServeMemoryGuard(mm, gcfg)
+	defer closeGuard()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errMemoryGuard, err)
+	}
+	return mm.AddFact(target, content)
+}
+
+// errMemoryGuard means that a fact could not be checked, as opposed to it
+// having been refused.
+var errMemoryGuard = errors.New("memory guard unavailable")
+
 // handleMemoryGet reports facts (user/env), their configured caps, and the
 // pending-review episode queue (tainted episodes awaiting human promotion).
 func handleMemoryGet(memoryDir string, cfg memory.MemoryConfig) http.HandlerFunc {
@@ -500,40 +558,15 @@ func handleMemoryGet(memoryDir string, cfg memory.MemoryConfig) http.HandlerFunc
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		mm := newServeMemoryManager(memoryDir, cfg)
-		userFacts, envFacts, err := mm.ReadFacts()
+		v, err := readMemoryView(memoryDir, cfg)
 		if err != nil {
 			http.Error(w, "memory unavailable: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-
-		episodes := memory.NewEpisodeStore(memoryDir, nil)
-		pendingMeta, err := episodes.PendingReview()
-		if err != nil {
-			pendingMeta = nil
-		}
-		pending := make([]pendingEpisodeView, 0, len(pendingMeta))
-		for _, ep := range pendingMeta {
-			pending = append(pending, newPendingEpisodeView(episodes, ep))
-		}
-		total := 0
-		if idx, err := episodes.ReadIndex(); err == nil {
-			total = len(idx)
-		}
-
 		writeAPIJSON(w, http.StatusOK, map[string]any{
-			"facts": map[string][]string{
-				"user": splitFactEntries(userFacts),
-				"env":  splitFactEntries(envFacts),
-			},
-			"fact_limits": map[string]int{
-				"user": factCap(cfg.FactsLimitUser, 4000),
-				"env":  factCap(cfg.FactsLimitEnv, 8000),
-			},
-			"episodes": map[string]any{
-				"total":   total,
-				"pending": pending,
-			},
+			"facts":       map[string][]string{"user": v.User, "env": v.Env},
+			"fact_limits": map[string]int{"user": v.UserCap, "env": v.EnvCap},
+			"episodes":    map[string]any{"total": v.Episodes, "pending": v.Pending},
 		})
 	}
 }
@@ -573,15 +606,12 @@ func handleMemoryFactsAdd(memoryDir string, cfg memory.MemoryConfig, gcfg guard.
 			http.Error(w, "content required", http.StatusBadRequest)
 			return
 		}
-		mm := newServeMemoryManager(memoryDir, cfg)
-		closeGuard, err := attachServeMemoryGuard(mm, gcfg)
-		defer closeGuard()
-		if err != nil {
-			http.Error(w, "memory guard unavailable: "+err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		if err := mm.AddFact(body.Target, body.Content); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := addMemoryFact(memoryDir, cfg, gcfg, body.Target, body.Content); err != nil {
+			code := http.StatusBadRequest
+			if errors.Is(err, errMemoryGuard) {
+				code = http.StatusServiceUnavailable
+			}
+			http.Error(w, err.Error(), code)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -773,61 +803,78 @@ func handleSkills(sc skills.SkillsConfig) http.HandlerFunc {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		extra := append([]string(nil), sc.Dirs...)
-		for i := range extra {
-			extra[i] = expandHome(extra[i])
-		}
-		res := skills.ScanDirs(skills.ProjectSkillsDir(), expandHome("~/.odek/skills"), extra)
-
-		var out []skillSummary
-		for _, s := range append(append([]skills.Skill{}, res.AutoLoad...), res.Lazy...) {
-			if name := r.URL.Query().Get("name"); name != "" {
-				if s.Name == name {
-					// sha256 is the hash of the reviewed file; the promote
-					// request sends it back with source.path so exactly the
-					// reviewed copy, unchanged, is promoted.
-					data, err := skillReviewReadFile(s.Source.Path)
-					if err != nil {
-						http.Error(w, "skill unreadable", http.StatusNotFound)
-						return
+		if name := r.URL.Query().Get("name"); name != "" {
+			for _, s := range scanSkills(sc) {
+				if s.Name != name {
+					continue
+				}
+				data, err := reviewSkill(s)
+				if err != nil {
+					code := http.StatusNotFound
+					if errors.Is(err, errSkillChanged) {
+						code = http.StatusConflict
 					}
-					// The shown skill and the hash must describe the same
-					// bytes: a file rewritten since the scan is refused.
-					if !skills.SameSkillContent(data, s) {
-						http.Error(w, "skill changed while loading; reload to review the current file", http.StatusConflict)
-						return
-					}
-					sum := sha256.Sum256(data)
-					writeAPIJSON(w, http.StatusOK, struct {
-						skills.Skill
-						SHA256 string `json:"sha256"`
-					}{s, hex.EncodeToString(sum[:])})
+					http.Error(w, err.Error(), code)
 					return
 				}
-				continue
+				sum := sha256.Sum256(data)
+				writeAPIJSON(w, http.StatusOK, struct {
+					skills.Skill
+					SHA256 string `json:"sha256"`
+				}{s, hex.EncodeToString(sum[:])})
+				return
 			}
-			out = append(out, skillSummary{
-				Name:        s.Name,
-				Description: s.Description,
-				AutoLoad:    s.AutoLoad,
-				UsageCount:  s.UsageCount,
-				Source:      s.Source.Dir,
-				NeedsReview: s.Provenance.NeedsReview,
-				Untrusted:   s.Provenance.Untrusted,
-				RequiresForce: s.Provenance.NeedsReview &&
-					(s.Provenance.Untrusted || len(s.Provenance.Sources) > 0),
-			})
-		}
-		if r.URL.Query().Get("name") != "" {
 			http.Error(w, "skill not found", http.StatusNotFound)
 			return
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-		if out == nil {
-			out = []skillSummary{}
+		out := []skillSummary{}
+		for _, s := range scanSkills(sc) {
+			out = append(out, summarizeSkill(s))
 		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 		writeAPIJSON(w, http.StatusOK, map[string]any{"skills": out})
 	}
+}
+
+// scanSkills returns every skill the agent can discover.
+func scanSkills(sc skills.SkillsConfig) []skills.Skill {
+	extra := append([]string(nil), sc.Dirs...)
+	for i := range extra {
+		extra[i] = expandHome(extra[i])
+	}
+	res := skills.ScanDirs(skills.ProjectSkillsDir(), expandHome("~/.odek/skills"), extra)
+	return append(append([]skills.Skill{}, res.AutoLoad...), res.Lazy...)
+}
+
+func summarizeSkill(s skills.Skill) skillSummary {
+	return skillSummary{
+		Name:        s.Name,
+		Description: s.Description,
+		AutoLoad:    s.AutoLoad,
+		UsageCount:  s.UsageCount,
+		Source:      s.Source.Dir,
+		NeedsReview: s.Provenance.NeedsReview,
+		Untrusted:   s.Provenance.Untrusted,
+		RequiresForce: s.Provenance.NeedsReview &&
+			(s.Provenance.Untrusted || len(s.Provenance.Sources) > 0),
+	}
+}
+
+var errSkillChanged = errors.New("skill changed while loading; reload to review the current file")
+
+// reviewSkill returns the file behind a scanned skill, for the operator to
+// review. A promotion sends its hash back with the path, so exactly the
+// reviewed copy, unchanged, is promoted; a file rewritten since the scan is
+// refused, because the shown skill and the hash must describe the same bytes.
+func reviewSkill(s skills.Skill) ([]byte, error) {
+	data, err := skillReviewReadFile(s.Source.Path)
+	if err != nil {
+		return nil, errors.New("skill unreadable")
+	}
+	if !skills.SameSkillContent(data, s) {
+		return nil, errSkillChanged
+	}
+	return data, nil
 }
 
 // ── GET /api/tools ──────────────────────────────────────────────────────
@@ -842,6 +889,67 @@ type toolSummary struct {
 	Enabled     bool   `json:"enabled"`
 }
 
+// toolSummaries describes every built-in tool as the resolved configuration
+// leaves it.
+func toolSummaries(resolved config.ResolvedConfig) []toolSummary {
+	enabledSet := map[string]bool{}
+	for _, n := range resolved.Tools.Enabled {
+		enabledSet[n] = true
+	}
+	disabledSet := map[string]bool{}
+	for _, n := range resolved.Tools.Disabled {
+		disabledSet[n] = true
+	}
+	whitelistActive := resolved.Tools.Enabled != nil
+
+	// Descriptors come from the resolved tool config so gated tools
+	// (transcribe, vision, speak, web_search) appear exactly when the
+	// agent would be offered them. Planning is forced on so plan is
+	// always described; it is reported unavailable below when off.
+	tcfg := toolConfigFromResolved(resolved)
+	pc := config.DefaultPlanningConfig()
+	tcfg.Planning = &pc
+	descriptors := map[string]odek.Tool{}
+	for _, t := range builtinTools(danger.DangerousConfig{}, nil, nil, 1, "", tcfg, nil) {
+		descriptors[t.Name()] = t
+	}
+	// One tool build: registered tools, the surface-injected principal
+	// tools, and gated tools (listed as unavailable when not built).
+	nameSet := map[string]bool{"clarify": true, "send_message": true}
+	for name := range descriptors {
+		nameSet[name] = true
+	}
+	for name := range gatedBuiltinTools {
+		nameSet[name] = true
+	}
+	names := make([]string, 0, len(nameSet))
+	for name := range nameSet {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]toolSummary, 0, len(names))
+	for _, n := range names {
+		// Shared filter rule (introspect.go) — the same one the
+		// agent-facing list_tools tool applies.
+		entry := toolSummary{Name: n, Enabled: toolEnabled(n, enabledSet, disabledSet, whitelistActive)}
+		if t := descriptors[n]; t != nil {
+			entry.Description = t.Description()
+			entry.Schema = t.Schema()
+		}
+		if !entry.Enabled {
+			entry.Reason = "Disabled by the operator tool filter"
+		} else if reason, gated := gatedBuiltinTools[n]; gated && descriptors[n] == nil {
+			entry.Enabled = false
+			entry.Reason = "Not available: " + reason
+		} else if n == "plan" && !resolved.Planning.Enabled {
+			entry.Enabled = false
+			entry.Reason = "Not available: planning is disabled (planning.enabled)"
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // handleTools lists the built-in tool registry with its enabled/disabled
 // state after the resolved tools.enabled / tools.disabled filter (the same
 // rule internal/tool.FilterTools applies). MCP tools are listed per server
@@ -852,64 +960,8 @@ func handleTools(resolved config.ResolvedConfig) http.HandlerFunc {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-
-		enabledSet := map[string]bool{}
-		for _, n := range resolved.Tools.Enabled {
-			enabledSet[n] = true
-		}
-		disabledSet := map[string]bool{}
-		for _, n := range resolved.Tools.Disabled {
-			disabledSet[n] = true
-		}
-		whitelistActive := resolved.Tools.Enabled != nil
-
-		// Descriptors come from the resolved tool config so gated tools
-		// (transcribe, vision, speak, web_search) appear exactly when the
-		// agent would be offered them. Planning is forced on so plan is
-		// always described; it is reported unavailable below when off.
-		tcfg := toolConfigFromResolved(resolved)
-		pc := config.DefaultPlanningConfig()
-		tcfg.Planning = &pc
-		descriptors := map[string]odek.Tool{}
-		for _, t := range builtinTools(danger.DangerousConfig{}, nil, nil, 1, "", tcfg, nil) {
-			descriptors[t.Name()] = t
-		}
-		// One tool build: registered tools, the surface-injected principal
-		// tools, and gated tools (listed as unavailable when not built).
-		nameSet := map[string]bool{"clarify": true, "send_message": true}
-		for name := range descriptors {
-			nameSet[name] = true
-		}
-		for name := range gatedBuiltinTools {
-			nameSet[name] = true
-		}
-		names := make([]string, 0, len(nameSet))
-		for name := range nameSet {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		out := make([]toolSummary, 0, len(names))
-		for _, n := range names {
-			// Shared filter rule (introspect.go) — the same one the
-			// agent-facing list_tools tool applies.
-			entry := toolSummary{Name: n, Enabled: toolEnabled(n, enabledSet, disabledSet, whitelistActive)}
-			if t := descriptors[n]; t != nil {
-				entry.Description = t.Description()
-				entry.Schema = t.Schema()
-			}
-			if !entry.Enabled {
-				entry.Reason = "Disabled by the operator tool filter"
-			} else if reason, gated := gatedBuiltinTools[n]; gated && descriptors[n] == nil {
-				entry.Enabled = false
-				entry.Reason = "Not available: " + reason
-			} else if n == "plan" && !resolved.Planning.Enabled {
-				entry.Enabled = false
-				entry.Reason = "Not available: planning is disabled (planning.enabled)"
-			}
-			out = append(out, entry)
-		}
 		writeAPIJSON(w, http.StatusOK, map[string]any{
-			"tools":       out,
+			"tools":       toolSummaries(resolved),
 			"mcp_servers": len(resolved.MCPServers),
 		})
 	}
@@ -1053,6 +1105,44 @@ func handleSkillPromote() http.HandlerFunc {
 
 // ── POST /api/memory/consolidate ──────────────────────────────────────
 
+// newConsolidator returns a memory manager that can ask the model to merge
+// facts, checked by the configured guard. The returned function is never nil.
+func newConsolidator(memoryDir string, resolved config.ResolvedConfig) (*memory.MemoryManager, func(), error) {
+	client, err := llmclient.Dial(resolved.Provider, resolved.Model, resolved.APIKey, resolved.BaseURL)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	timeout := config.DefaultRequestTimeoutSeconds
+	if resolved.LLM.RequestTimeoutSeconds > 0 {
+		timeout = resolved.LLM.RequestTimeoutSeconds
+	}
+	client.Thinking = resolved.Thinking
+	client.SetRequestTimeout(time.Duration(timeout) * time.Second)
+	cfg := resolved.Memory
+	if cfg.Enabled == nil {
+		t := true
+		cfg.Enabled = &t
+	}
+	mm := memory.NewMemoryManager(memoryDir, client, cfg)
+	closeGuard, err := attachServeMemoryGuard(mm, resolved.Guard)
+	if err != nil {
+		return nil, closeGuard, fmt.Errorf("%w: %w", errMemoryGuard, err)
+	}
+	return mm, closeGuard, nil
+}
+
+// applyConsolidation stores a merge that the operator reviewed. It fails if
+// the facts have changed since the preview.
+func applyConsolidation(memoryDir string, resolved config.ResolvedConfig, target string, preview memory.ConsolidationPreview) error {
+	mm := memory.NewMemoryManager(memoryDir, nil, resolved.Memory)
+	closeGuard, err := attachServeMemoryGuard(mm, resolved.Guard)
+	defer closeGuard()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errMemoryGuard, err)
+	}
+	return mm.ApplyConsolidation(target, preview)
+}
+
 // handleMemoryConsolidate merges similar facts for a target through the
 // LLM — the same MemoryManager.Consolidate the agent uses. The LLM client
 // is built from the resolved provider config; without an API key this
@@ -1076,42 +1166,26 @@ func handleMemoryConsolidate(memoryDir string, resolved config.ResolvedConfig) h
 			http.Error(w, "target must be \"user\" or \"env\"", http.StatusBadRequest)
 			return
 		}
-		timeout := config.DefaultRequestTimeoutSeconds
-		if resolved.LLM.RequestTimeoutSeconds > 0 {
-			timeout = resolved.LLM.RequestTimeoutSeconds
-		}
 		if body.Mode == "apply" {
-			mm := memory.NewMemoryManager(memoryDir, nil, resolved.Memory)
-			closeGuard, err := attachServeMemoryGuard(mm, resolved.Guard)
-			defer closeGuard()
-			if err != nil {
-				http.Error(w, "memory guard unavailable: "+err.Error(), http.StatusServiceUnavailable)
-				return
-			}
-			if err := mm.ApplyConsolidation(body.Target, body.Preview); err != nil {
-				http.Error(w, err.Error(), http.StatusConflict)
+			if err := applyConsolidation(memoryDir, resolved, body.Target, body.Preview); err != nil {
+				code := http.StatusConflict
+				if errors.Is(err, errMemoryGuard) {
+					code = http.StatusServiceUnavailable
+				}
+				http.Error(w, err.Error(), code)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		client, err := llmclient.Dial(resolved.Provider, resolved.Model, resolved.APIKey, resolved.BaseURL)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		client.Thinking = resolved.Thinking
-		client.SetRequestTimeout(time.Duration(timeout) * time.Second)
-		cfg := resolved.Memory
-		if cfg.Enabled == nil {
-			t := true
-			cfg.Enabled = &t
-		}
-		mm := memory.NewMemoryManager(memoryDir, client, cfg)
-		closeGuard, err := attachServeMemoryGuard(mm, resolved.Guard)
+		mm, closeGuard, err := newConsolidator(memoryDir, resolved)
 		defer closeGuard()
 		if err != nil {
-			http.Error(w, "memory guard unavailable: "+err.Error(), http.StatusServiceUnavailable)
+			code := http.StatusBadRequest
+			if errors.Is(err, errMemoryGuard) {
+				code = http.StatusServiceUnavailable
+			}
+			http.Error(w, err.Error(), code)
 			return
 		}
 		if body.Mode == "preview" {

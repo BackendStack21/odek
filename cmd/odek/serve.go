@@ -769,7 +769,7 @@ func newServeMux(d serveMuxDeps) *http.ServeMux {
 	}
 	workspace, _ := os.Getwd()
 	wireServeSessionCleanup(store, d.BGManager, workspace)
-	mux.Handle("/api/uploads", apiAuth(handleBrowserUpload(store, resolved.Model, workspace)))
+	mux.Handle("/api/uploads", apiAuth(handleBrowserUpload(store, resolved, workspace)))
 	mux.Handle("/api/artifacts", apiAuth(handleBrowserArtifacts(store, &browserArtifacts)))
 	mux.Handle("/api/artifacts/", apiAuth(handleBrowserArtifacts(store, &browserArtifacts)))
 	mux.Handle("/api/capabilities", apiAuth(http.HandlerFunc(handleCapabilities)))
@@ -1269,7 +1269,7 @@ func newServeAgent(resolved config.ResolvedConfig, system string, runKey string,
 		sbContainerName, sandboxCleanup, sandboxErr = setupSandbox(tools, cfg)
 		if sandboxErr != nil {
 			sandboxCleanup = nil
-			return fail(fmt.Errorf("sandbox: %w", sandboxErr))
+			return fail(&sandboxSetupError{sandboxErr})
 		}
 		system = withSandboxEnvironment(system, sbContainerName)
 		cardNote = sandboxCardNoteFor(sbContainerName)
@@ -1282,22 +1282,11 @@ func newServeAgent(resolved config.ResolvedConfig, system string, runKey string,
 		warnSandboxDisabled()
 	}
 
-	// Build runtime context. In sandbox mode omit the host's hostname/CWD —
+	// Runtime context. In sandbox mode it omits the host's hostname/CWD —
 	// those values belong to the host machine, not the container the agent
 	// actually runs commands in. The agent can discover its own environment
 	// by running `hostname` or `pwd` inside the sandbox.
-	var runtimeCtx string
-	if resolved.Sandbox {
-		runtimeCtx = "You are running in a sandboxed web UI. " +
-			"Your shell commands execute inside an isolated Docker container — " +
-			"the hostname, filesystem paths, and processes you see are container-scoped, " +
-			"not the host machine. " +
-			"Responses are streamed to the browser via WebSocket in real-time. " +
-			"Markdown (headings, lists, code blocks, bold, links) is fully rendered. " +
-			"Keep responses concise and visual."
-	} else {
-		runtimeCtx = odek.BuildRuntimeContext("web")
-	}
+	runtimeCtx := surfaceRuntimeContext(resolved.Sandbox)
 
 	// Build the shared prompt-injection guard for this connection.
 	injectionGuard, err := guard.New(&resolved.Guard)
@@ -1431,7 +1420,7 @@ func newServeAgent(resolved config.ResolvedConfig, system string, runKey string,
 		},
 	}
 	applyResolvedProvider(&serveCfg, resolved)
-	serveCfg.RuntimeLogSurface = "serve"
+	serveCfg.RuntimeLogSurface = surfaceLogName()
 	agent, err := odek.New(serveCfg)
 	built = agent
 	if err != nil {
@@ -2022,45 +2011,8 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 	}()
 
 	// Track the current session and model across WebSocket messages
-	var currentSession *session.Session
+	conv := &conversation{store: store, agent: agent, info: connInfo}
 	currentModel := resolved.Model // start with configured model
-
-	// Session-level token economics (cumulative across all turns)
-	var sessionInputTokens, sessionOutputTokens int
-
-	// ranOn is the session that ran a turn on this connection since it was
-	// attached. leaveSession runs the end-of-session memory step for it when
-	// the connection moves to another session (or none), as a disconnect
-	// does; a session that was only viewed is left without one.
-	ranOn := ""
-	leaveSession := func(nextID string) {
-		if currentSession != nil && currentSession.ID != nextID {
-			// The engine's untrusted-span record belongs to the session
-			// being left; the next one starts from its own file.
-			leaveSessionTaint(store, agent, currentSession.ID)
-		}
-		if currentSession != nil && currentSession.ID != nextID && currentSession.ID == ranOn {
-			endWSSessionMemoryFn(agent.Memory(), currentSession)
-		}
-		if currentSession == nil || currentSession.ID != nextID {
-			ranOn = ""
-		}
-	}
-
-	// detachSession leaves the connection without a current session: the
-	// next prompt without a session_id creates a new one, starting from an
-	// empty memory buffer and zero session token totals, and background
-	// wakes for the previous session no longer target this connection.
-	detachSession := func() {
-		leaveSession("")
-		currentSession = nil
-		sessionInputTokens, sessionOutputTokens = 0, 0
-		connInfo.setLive("", false)
-		agent.SetEventSessionID("")
-		if mm := agent.Memory(); mm != nil {
-			mm.ClearBuffer()
-		}
-	}
 
 	for data := range promptCh {
 		queuedBytes.Add(-int64(len(data)))
@@ -2087,18 +2039,11 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 					writeWSError(conn, wsLookupRejectMsg(conn, "invalid session token"))
 					continue
 				}
-				leaveSession(sess.ID)
-				currentSession = sess
+				conv.attach(sess)
 				connInfo.setLive(sess.ID, false)
 				// Background jobs started from here on belong to the newly
 				// attached session (same binding rule as handlePrompt).
 				bindBGRuntime(bgRT, sess.ID)
-				if mm := agent.Memory(); mm != nil {
-					mm.ClearBuffer()
-					if len(sess.Buffer) > 0 {
-						mm.RestoreBuffer(sess.Buffer)
-					}
-				}
 				writeWSJSON(conn, map[string]any{"type": "session", "session_id": sess.ID, "auth_token": sess.AuthToken, "model": resolved.Model, "sandbox": resolved.Sandbox})
 			}
 			continue
@@ -2107,7 +2052,7 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 		// The Web UI's "New session" control: forget the attached session
 		// so nothing of it carries into the next conversation.
 		if msgType.Type == "session_new" {
-			detachSession()
+			conv.detach()
 			// Acknowledged in queue order: every frame of the session just
 			// left (e.g. a wake turn queued earlier) was sent before this.
 			writeWSJSON(conn, map[string]any{"type": "session_new_ok"})
@@ -2159,7 +2104,7 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 			// session_switch case below runs here too). A mid-flight switch
 			// must not redirect a turn to a foreign session: drop and let
 			// the payload path cover it on the next turn for that session.
-			if currentSession == nil || currentSession.ID != wake.SessionID {
+			if conv.sess == nil || conv.sess.ID != wake.SessionID {
 				continue
 			}
 			wakeMsg := wsClientMsg{
@@ -2180,10 +2125,7 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 				// Panic-safe Busy pairing: a panic unwinding
 				// through handlePrompt must not latch Busy=true forever.
 				defer connInfo.setLive(wake.SessionID, false)
-				currentSession = handlePrompt(context.WithValue(promptCtx, serveApproverKey{}, approver), wsSend, store, resources, resolved, agent, injectionGuard, currentSession, wakeMsg, &sessionInputTokens, &sessionOutputTokens, promptCancelWithApproval, &deltas, bgRT, turnTag)
-				if currentSession != nil {
-					ranOn = currentSession.ID
-				}
+				conv.ran(handlePrompt(context.WithValue(promptCtx, serveApproverKey{}, approver), wsSend, store, resources, resolved, agent, injectionGuard, conv.sess, wakeMsg, &conv.inputTokens, &conv.outputTokens, promptCancelWithApproval, &deltas, bgRT, turnTag))
 			}()
 			promptCancel()
 			continue
@@ -2222,12 +2164,12 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 
 		// A prompt without a session_id starts a new conversation, even on a
 		// connection that already ran turns for another session.
-		if msg.SessionID == "" && currentSession != nil {
-			detachSession()
+		if msg.SessionID == "" && conv.sess != nil {
+			conv.detach()
 		}
 
 		// Handle session switch mid-connection (new conversation)
-		if msg.SessionID != "" && (currentSession == nil || currentSession.ID != msg.SessionID) {
+		if msg.SessionID != "" && (conv.sess == nil || conv.sess.ID != msg.SessionID) {
 			sess, err := store.Load(msg.SessionID)
 			if err != nil {
 				writeWSError(conn, wsLookupRejectMsg(conn, "session not found"))
@@ -2237,20 +2179,7 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 				writeWSError(conn, wsLookupRejectMsg(conn, "invalid session token"))
 				continue
 			}
-			leaveSession(sess.ID)
-			currentSession = sess
-			// Reset the in-memory buffer to the resumed session's state.
-			// Without the clear, switching to a session whose saved buffer is
-			// empty keeps the PREVIOUS session's lines live: the turn runs with
-			// the old context and the post-turn save persists those lines into
-			// the new session's file (cross-session buffer bleed). Mirrors the
-			// session_switch handler above.
-			if mm := agent.Memory(); mm != nil {
-				mm.ClearBuffer()
-				if len(sess.Buffer) > 0 {
-					mm.RestoreBuffer(sess.Buffer)
-				}
-			}
+			conv.attach(sess)
 		}
 
 		// The model and thinking switches take effect only once handlePrompt
@@ -2297,28 +2226,25 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 		}
 
 		effectiveSessionID := msg.SessionID
-		if effectiveSessionID == "" && currentSession != nil {
-			effectiveSessionID = currentSession.ID
+		if effectiveSessionID == "" && conv.sess != nil {
+			effectiveSessionID = conv.sess.ID
 		}
 		connInfo.setLive(effectiveSessionID, true)
 		func() {
 			// Panic-safe Busy pairing.
 			defer func() {
 				sid := effectiveSessionID
-				if currentSession != nil {
-					sid = currentSession.ID
+				if conv.sess != nil {
+					sid = conv.sess.ID
 				}
 				connInfo.setLive(sid, false)
 			}()
-			currentSession = handlePrompt(context.WithValue(context.WithValue(promptCtx, serveApproverKey{}, approver), serveAcceptSwitchKey{}, acceptSwitch), wsSend, store, resources, resolved, agent, injectionGuard, currentSession, msg, &sessionInputTokens, &sessionOutputTokens, promptCancelWithApproval, &deltas, bgRT, turnTag)
-			if currentSession != nil {
-				ranOn = currentSession.ID
-			}
+			conv.ran(handlePrompt(context.WithValue(context.WithValue(promptCtx, serveApproverKey{}, approver), serveAcceptSwitchKey{}, acceptSwitch), wsSend, store, resources, resolved, agent, injectionGuard, conv.sess, msg, &conv.inputTokens, &conv.outputTokens, promptCancelWithApproval, &deltas, bgRT, turnTag))
 		}()
 		connInfo.recordPrompt()
 		sid := ""
-		if currentSession != nil {
-			sid = currentSession.ID
+		if conv.sess != nil {
+			sid = conv.sess.ID
 		}
 		connInfo.setLive(sid, false)
 
@@ -2328,7 +2254,7 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 
 	// WebSocket disconnected — hand off any unsaved taint spans and run
 	// end-of-session memory extraction only if this connection ran a turn.
-	leaveSession("")
+	conv.leave("")
 }
 
 // leaveSessionTaint hands the untrusted-span record a connection's engine
@@ -3980,6 +3906,10 @@ func sessionDetailView(sess *session.Session) *session.Session {
 	return &view
 }
 
+// maxSessionTitleRunes bounds a title: it is carried by index.json and every
+// session listing row, like the titles new sessions get.
+const maxSessionTitleRunes = 200
+
 func handleSessionByID(store *session.Store, trustedProxies []string, wsToken string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/recovery") {
@@ -4141,9 +4071,6 @@ func handleSessionByID(store *session.Store, trustedProxies []string, wsToken st
 				http.Error(w, "nothing to update (name or pinned required)", http.StatusBadRequest)
 				return
 			}
-			// The title is carried by index.json and every session listing
-			// row, so it is bounded like the titles new sessions get.
-			const maxSessionTitleRunes = 200
 			if body.Name != nil && len([]rune(*body.Name)) > maxSessionTitleRunes {
 				http.Error(w, fmt.Sprintf("name too long (max %d characters)", maxSessionTitleRunes), http.StatusBadRequest)
 				return
@@ -4345,6 +4272,55 @@ func contextSizeLabel(n int) string {
 	}
 }
 
+// availableModels is the model picker: the provider's catalog, its shortcuts
+// and the configured model, which comes first.
+func availableModels(ctx context.Context, configuredModel string, list modelLister, provider string) []modelEntry {
+	byID := make(map[string]modelEntry)
+	if provider == "deepseek" || provider == "" {
+		for _, id := range []string{"deepseek-flash", "deepseek-pro"} {
+			byID[id] = modelListEntry(id, id, llmclient.LastResortContext(id), id == configuredModel)
+		}
+	}
+	if list != nil {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if found, err := list(ctx); err == nil {
+			for _, m := range found {
+				if m.ID == "" {
+					continue
+				}
+				maxCtx := m.ContextWindow
+				if maxCtx <= 0 {
+					maxCtx = llmclient.LastResortContext(m.ID)
+				}
+				byID[m.ID] = modelListEntry(m.ID, m.DisplayName, maxCtx, m.ID == configuredModel)
+			}
+		}
+	}
+	if configuredModel != "" {
+		if existing, ok := byID[configuredModel]; ok {
+			existing.Current = true
+			byID[configuredModel] = existing
+		} else {
+			byID[configuredModel] = modelListEntry(configuredModel, configuredModel, llmclient.LastResortContext(configuredModel), true)
+		}
+	}
+	models := make([]modelEntry, 0, len(byID))
+	for _, e := range byID {
+		models = append(models, e)
+	}
+	sort.Slice(models, func(i, j int) bool {
+		if models[i].Current != models[j].Current {
+			return models[i].Current
+		}
+		return models[i].ID < models[j].ID
+	})
+	if len(models) > maxListedModels {
+		models = models[:maxListedModels]
+	}
+	return models
+}
+
 // handleModelList is GET /api/models. The payload is the provider's
 // ListModels catalog (when the lister is set), provider shortcuts, and the configured model,
 // marked current. /api/profiles is retired — this is the picker source.
@@ -4354,49 +4330,7 @@ func handleModelList(configuredModel string, list modelLister, provider string) 
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		byID := make(map[string]modelEntry)
-		if provider == "deepseek" || provider == "" {
-			for _, id := range []string{"deepseek-flash", "deepseek-pro"} {
-				byID[id] = modelListEntry(id, id, llmclient.LastResortContext(id), id == configuredModel)
-			}
-		}
-		if list != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-			defer cancel()
-			if found, err := list(ctx); err == nil {
-				for _, m := range found {
-					if m.ID == "" {
-						continue
-					}
-					maxCtx := m.ContextWindow
-					if maxCtx <= 0 {
-						maxCtx = llmclient.LastResortContext(m.ID)
-					}
-					byID[m.ID] = modelListEntry(m.ID, m.DisplayName, maxCtx, m.ID == configuredModel)
-				}
-			}
-		}
-		if configuredModel != "" {
-			if existing, ok := byID[configuredModel]; ok {
-				existing.Current = true
-				byID[configuredModel] = existing
-			} else {
-				byID[configuredModel] = modelListEntry(configuredModel, configuredModel, llmclient.LastResortContext(configuredModel), true)
-			}
-		}
-		models := make([]modelEntry, 0, len(byID))
-		for _, e := range byID {
-			models = append(models, e)
-		}
-		sort.Slice(models, func(i, j int) bool {
-			if models[i].Current != models[j].Current {
-				return models[i].Current
-			}
-			return models[i].ID < models[j].ID
-		})
-		if len(models) > maxListedModels {
-			models = models[:maxListedModels]
-		}
+		models := availableModels(r.Context(), configuredModel, list, provider)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(models)
 	}

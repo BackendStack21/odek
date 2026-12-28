@@ -35,6 +35,46 @@ jobs:
       - name: vet
         run: go vet ./...
 
+  # The full-screen interface: random events and keys, random calls against its
+  # backend, and the systems that the test job does not run on.
+  tui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27"
+
+      - name: cross vet
+        run: |
+          GOOS=darwin GOARCH=arm64 go vet ./cmd/odek ./internal/tui
+          GOOS=freebsd GOARCH=amd64 go vet ./cmd/odek ./internal/tui
+
+      - name: fuzz the interface
+        run: go test ./internal/tui -run '^$' -fuzz '^FuzzUI$' -fuzztime 60s -fuzzminimizetime 1x
+
+      - name: fuzz the backend
+        run: go test -race ./cmd/odek -run '^$' -fuzz '^FuzzTUIBackend$' -fuzztime 60s -fuzzminimizetime 1x
+
+  tui-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27"
+
+      - name: test
+        run: |
+          go test ./internal/tui
+          go test ./cmd/odek -run 'TUI|Terminal|Dispatch'
+
   lint:
     runs-on: ubuntu-latest
     steps:

@@ -21,6 +21,7 @@ import (
 
 	"github.com/BackendStack21/odek"
 	"github.com/BackendStack21/odek/internal/budget"
+	"github.com/BackendStack21/odek/internal/config"
 	"github.com/BackendStack21/odek/internal/events"
 	"github.com/BackendStack21/odek/internal/resource"
 	"github.com/BackendStack21/odek/internal/session"
@@ -34,7 +35,7 @@ func serveHuntUpload(t *testing.T, store *session.Store, sess *session.Session, 
 	req := httptest.NewRequest("POST", "/api/uploads?name=diagram.png&session_id="+sess.ID, bytes.NewReader(png))
 	req.Header.Set("X-Session-Token", sess.AuthToken)
 	rec := httptest.NewRecorder()
-	handleBrowserUpload(store, "model", workspace)(rec, req)
+	handleBrowserUpload(store, config.ResolvedConfig{Model: "model"}, workspace)(rec, req)
 	if rec.Code != 201 {
 		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BackendStack21/odek"
+	"github.com/BackendStack21/odek/internal/config"
 	"github.com/BackendStack21/odek/internal/resource"
 	"golang.org/x/net/websocket"
 )
@@ -88,7 +89,7 @@ func TestRegression_UploadUsesImplicitCurrentSession(t *testing.T) {
 	req.Header.Set("X-Session-Token", sess.AuthToken)
 	w := httptest.NewRecorder()
 	workspace := t.TempDir()
-	handleBrowserUpload(store, "test-model", workspace)(w, req)
+	handleBrowserUpload(store, config.ResolvedConfig{Model: "test-model"}, workspace)(w, req)
 	if w.Code != http.StatusCreated {
 		t.Fatal(w.Code, w.Body.String())
 	}

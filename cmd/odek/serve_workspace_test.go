@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/BackendStack21/odek/internal/artifact"
+	"github.com/BackendStack21/odek/internal/config"
 	"github.com/BackendStack21/odek/internal/session"
 )
 
@@ -102,7 +103,7 @@ func TestWorkspaceUploadRejectsExecutableAndBindsSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
-	h := handleBrowserUpload(store, "fixture", workspace)
+	h := handleBrowserUpload(store, config.ResolvedConfig{Model: "fixture"}, workspace)
 	req := httptest.NewRequest("POST", "/api/uploads?name=script.html", strings.NewReader("<html><script>alert(1)</script></html>"))
 	w := httptest.NewRecorder()
 	h(w, req)

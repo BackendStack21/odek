@@ -202,44 +202,49 @@ func recordServeTokens(limits budget.Limits, model string, in, out int) {
 	}
 }
 
+// usageView reports the counters of this process.
+func usageView(resolved config.ResolvedConfig) map[string]any {
+	in := atomic.LoadInt64(&serveStats.TokensIn)
+	out := atomic.LoadInt64(&serveStats.TokensOut)
+	inPrice, outPrice := resolved.Limits.ResolvePrices(resolved.Model)
+	// Tokens recorded per turn carry their own model's cost; any
+	// remainder is priced at the configured model.
+	restIn := in - atomic.LoadInt64(&serveStats.PricedTokensIn)
+	restOut := out - atomic.LoadInt64(&serveStats.PricedTokensOut)
+	if restIn < 0 {
+		restIn = 0
+	}
+	if restOut < 0 {
+		restOut = 0
+	}
+	cost := float64(atomic.LoadInt64(&serveStats.CostMicroUSD))/1e6 +
+		float64(restIn)/1e6*inPrice + float64(restOut)/1e6*outPrice
+	pricesConfigured := inPrice > 0 || outPrice > 0 || atomic.LoadInt64(&serveStats.PricedAny) == 1
+	return map[string]any{
+		"prompts_started":    atomic.LoadInt64(&serveStats.PromptsStarted),
+		"prompts_completed":  atomic.LoadInt64(&serveStats.PromptsCompleted),
+		"prompts_failed":     atomic.LoadInt64(&serveStats.PromptsFailed),
+		"tokens_in":          in,
+		"tokens_out":         out,
+		"plans_created":      atomic.LoadInt64(&serveStats.PlansCreated),
+		"plans_updated":      atomic.LoadInt64(&serveStats.PlansUpdated),
+		"plans_blocked":      atomic.LoadInt64(&serveStats.PlansBlocked),
+		"estimated_cost_usd": cost,
+		"prices_configured":  pricesConfigured,
+		"model":              resolved.Model,
+		"ws_connections":     atomic.LoadInt64(&serveWSConnections),
+		"runs_active":        activeRunCount(),
+		"subagents":          subagentStatsSnapshot(),
+	}
+}
+
 func handleUsage(resolved config.ResolvedConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		in := atomic.LoadInt64(&serveStats.TokensIn)
-		out := atomic.LoadInt64(&serveStats.TokensOut)
-		inPrice, outPrice := resolved.Limits.ResolvePrices(resolved.Model)
-		// Tokens recorded per turn carry their own model's cost; any
-		// remainder is priced at the configured model.
-		restIn := in - atomic.LoadInt64(&serveStats.PricedTokensIn)
-		restOut := out - atomic.LoadInt64(&serveStats.PricedTokensOut)
-		if restIn < 0 {
-			restIn = 0
-		}
-		if restOut < 0 {
-			restOut = 0
-		}
-		cost := float64(atomic.LoadInt64(&serveStats.CostMicroUSD))/1e6 +
-			float64(restIn)/1e6*inPrice + float64(restOut)/1e6*outPrice
-		pricesConfigured := inPrice > 0 || outPrice > 0 || atomic.LoadInt64(&serveStats.PricedAny) == 1
-		writeAPIJSON(w, http.StatusOK, map[string]any{
-			"prompts_started":    atomic.LoadInt64(&serveStats.PromptsStarted),
-			"prompts_completed":  atomic.LoadInt64(&serveStats.PromptsCompleted),
-			"prompts_failed":     atomic.LoadInt64(&serveStats.PromptsFailed),
-			"tokens_in":          in,
-			"tokens_out":         out,
-			"plans_created":      atomic.LoadInt64(&serveStats.PlansCreated),
-			"plans_updated":      atomic.LoadInt64(&serveStats.PlansUpdated),
-			"plans_blocked":      atomic.LoadInt64(&serveStats.PlansBlocked),
-			"estimated_cost_usd": cost,
-			"prices_configured":  pricesConfigured,
-			"model":              resolved.Model,
-			"ws_connections":     atomic.LoadInt64(&serveWSConnections),
-			"runs_active":        activeRunCount(),
-			"subagents":          subagentStatsSnapshot(),
-		})
+		writeAPIJSON(w, http.StatusOK, usageView(resolved))
 	}
 }
 
@@ -262,8 +267,9 @@ type wsConnInfo struct {
 	// Live state (never serialized; unexported).
 	mu        sync.Mutex
 	conn      *golangws.Conn
-	wakeSlot  *connWakeSlot // guarded enqueue for wake-on-complete (nil until bound)
-	wakeToken string        // secret stamp on slot-posted wake items
+	sink      func(map[string]any) // in-process client instead of conn; set before registering
+	wakeSlot  *connWakeSlot        // guarded enqueue for wake-on-complete (nil until bound)
+	wakeToken string               // secret stamp on slot-posted wake items
 }
 
 func (c *wsConnInfo) setLive(session string, busy bool) {
@@ -277,6 +283,16 @@ func (c *wsConnInfo) currentSessionID() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.SessionID
+}
+
+// deliver sends a frame that did not originate in the connection's own turn.
+func (c *wsConnInfo) deliver(frame map[string]any) {
+	switch {
+	case c.sink != nil:
+		c.sink(frame)
+	case c.conn != nil:
+		writeWSJSON(c.conn, frame)
+	}
 }
 
 func (c *wsConnInfo) setModel(model string) {
@@ -1410,34 +1426,50 @@ func handleRunApprovalAnswer() http.HandlerFunc {
 			http.Error(w, "confirm field must repeat the action (rest_approval_friction is enabled)", http.StatusConflict)
 			return
 		}
-		run.mu.Lock()
-		approver := run.approver
-		terminal := runStatusTerminal(run.Status)
-		// The approver coerces "trust" to a one-shot approve for classes
-		// that never offer trust (and while friction is engaged); report
-		// the action that will actually apply, not the requested one.
-		effective := body.Action
-		if req := run.pending[approvalID]; effective == "trust" && req != nil && !req.AllowTrust {
-			effective = "approve"
-		}
-		run.mu.Unlock()
-		if approver == nil {
-			if terminal {
-				// Teardown released the approver: the approval is gone.
-				http.Error(w, "approval not found (it may have timed out)", http.StatusNotFound)
-				return
+		effective, err := answerRunApproval(run, approvalID, body.Action)
+		if err != nil {
+			code := http.StatusNotFound
+			if errors.Is(err, errRunHasNoApprover) {
+				code = http.StatusConflict
 			}
-			http.Error(w, "run has no approver", http.StatusConflict)
+			http.Error(w, err.Error(), code)
 			return
 		}
-		if !approver.HandleResponse(approvalID, body.Action) {
-			http.Error(w, "approval not found (it may have timed out)", http.StatusNotFound)
-			return
-		}
-		// Mirror the ack + pending-list update the socket path gets.
-		_ = run.record(map[string]any{"type": "approval_ack", "id": approvalID, "action": effective})
 		writeAPIJSON(w, http.StatusOK, map[string]any{"run_id": runID, "approval_id": approvalID, "action": effective})
 	}
+}
+
+var (
+	errApprovalGone     = errors.New("approval not found (it may have timed out)")
+	errRunHasNoApprover = errors.New("run has no approver")
+)
+
+// answerRunApproval delivers the operator's answer to a headless run and
+// returns the action that actually applied: the approver coerces "trust" to a
+// one-shot approve for classes that never offer trust (and while friction is
+// engaged).
+func answerRunApproval(run *serveRun, approvalID, action string) (string, error) {
+	run.mu.Lock()
+	approver := run.approver
+	terminal := runStatusTerminal(run.Status)
+	effective := action
+	if req := run.pending[approvalID]; action == "trust" && req != nil && !req.AllowTrust {
+		effective = "approve"
+	}
+	run.mu.Unlock()
+	if approver == nil {
+		if terminal {
+			// Teardown released the approver: the approval is gone.
+			return "", errApprovalGone
+		}
+		return "", errRunHasNoApprover
+	}
+	if !approver.HandleResponse(approvalID, action) {
+		return "", errApprovalGone
+	}
+	// Mirror the ack + pending-list update the socket path gets.
+	_ = run.record(map[string]any{"type": "approval_ack", "id": approvalID, "action": effective})
+	return effective, nil
 }
 
 // handleRunCancel implements POST /api/runs/{id}/cancel.

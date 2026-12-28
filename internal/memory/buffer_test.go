@@ -238,3 +238,41 @@ func TestSanitizeLine_AllWhitespace(t *testing.T) {
 		t.Errorf("sanitizeLine = %q, want %q", got, "            ")
 	}
 }
+
+// A prompt that was begun before the session was left must not be served to
+// the next one.
+func TestBuildSystemPrompt_StaleBuildIsNotCached(t *testing.T) {
+	mm := NewMemoryManager(t.TempDir(), nil, DefaultMemoryConfig())
+	mm.AppendBuffer("user", "of the first session")
+	mm.promptMu.RLock()
+	begun := mm.promptChanges
+	mm.promptMu.RUnlock()
+	stale := mm.BuildSystemPrompt()
+	if !strings.Contains(stale, "of the first session") {
+		t.Fatalf("prompt: %q", stale)
+	}
+	mm.ClearBuffer()
+	mm.cachePrompt(stale, begun)
+	if got := mm.BuildSystemPrompt(); strings.Contains(got, "of the first session") {
+		t.Errorf("the prompt of the next session has lines of the one before: %q", got)
+	}
+}
+
+func TestBuildSystemPrompt_WhileSessionsChange(t *testing.T) {
+	mm := NewMemoryManager(t.TempDir(), nil, DefaultMemoryConfig())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			mm.BuildSystemPrompt()
+		}
+	}()
+	for range 200 {
+		mm.RestoreBuffer([]string{"a line"})
+		mm.ClearBuffer()
+	}
+	<-done
+	if got := mm.BuildSystemPrompt(); strings.Contains(got, "a line") {
+		t.Errorf("a line of a session that was left: %q", got)
+	}
+}

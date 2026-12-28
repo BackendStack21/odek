@@ -8,12 +8,14 @@
 package resource
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -344,6 +346,88 @@ func (f *FileResolver) Search(ctx context.Context, query string, limit int) ([]R
 		})
 	}
 	return resources, nil
+}
+
+// maxMatchedFiles bounds how much of a large tree Match looks at.
+const maxMatchedFiles = 50000
+
+// Match lists the files whose path contains query in any case, those first
+// whose name begins with it. Unlike Search it takes a part of a path, and
+// everything matches an empty query, the files at the top coming first. It
+// only reads directories below the root, follows no symbolic links, and leaves
+// out what Load refuses to read.
+func (f *FileResolver) Match(ctx context.Context, query string, limit int) ([]Resource, error) {
+	if len(query) > maxResourceQueryLength {
+		return nil, fmt.Errorf("resource: search query too long (max %d)", maxResourceQueryLength)
+	}
+	limit = max(1, min(limit, maxResourceSearchLimit))
+	query = strings.ToLower(query)
+	type hit struct {
+		rel  string
+		rank int
+	}
+	better := func(a, b hit) int {
+		return cmp.Or(a.rank-b.rank, strings.Count(a.rel, "/")-strings.Count(b.rel, "/"), len(a.rel)-len(b.rel), strings.Compare(a.rel, b.rel))
+	}
+	var hits []hit
+	seen := 0
+	err := filepath.WalkDir(f.root, func(path string, d os.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if seen++; seen > maxMatchedFiles {
+			return filepath.SkipAll
+		}
+		if err != nil {
+			return nil // what cannot be read has nothing to offer
+		}
+		if d.IsDir() {
+			if path != f.root && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(f.root, path)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		low := strings.ToLower(rel)
+		name := low[strings.LastIndexByte(low, '/')+1:]
+		rank := 3
+		switch {
+		case strings.HasPrefix(name, query):
+			rank = 0
+		case strings.HasPrefix(low, query):
+			rank = 1
+		case strings.Contains(name, query):
+			rank = 2
+		case !strings.Contains(low, query):
+			return nil
+		}
+		hits = append(hits, hit{rel, rank})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(hits, better)
+	var found []Resource
+	for _, h := range hits {
+		if len(found) == limit {
+			break
+		}
+		path := filepath.Join(f.root, h.rel)
+		info, err := os.Lstat(path)
+		if err != nil || protectedTarget(f.root, pathutil.ResolveDirSymlinks(path)) {
+			continue
+		}
+		found = append(found, Resource{ID: "@" + h.rel, Type: "file", Label: h.rel, Detail: describeFile(info)})
+	}
+	return found, nil
 }
 
 // validateSearchQuery rejects queries that could escape the configured root.

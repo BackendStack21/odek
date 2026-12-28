@@ -9,6 +9,7 @@ odek run --ctx schema.sql "query"     # Single-shot with file context
 odek run -c main.go,lib.go "compare"  # Multiple files via short flag
 odek repl                            # Interactive session
 odek repl --id <uuid>                # Resume session
+odek                                 # full-screen terminal interface (docs/TUI.md)
 odek serve                           # Web UI (http://127.0.0.1:8080)
 odek serve --open                    # Web UI + auto-open browser
 odek subagent --goal "review auth"   # Spawn subagent
@@ -271,7 +272,7 @@ delegate_tasks tasks=[{goal: "task A", context: "..."}, {goal: "task B"}]
 
 ## Sandbox
 
-**On by default** for `odek run` / `odek repl` / `odek serve` — the container is the control for "agent ran attacker-controlled code", so isolation is what you get unless you deliberately give it up.
+**On by default** for `odek` / `odek run` / `odek repl` / `odek serve` — the container is the control for "agent ran attacker-controlled code", so isolation is what you get unless you deliberately give it up.
 
 ```bash
 odek run "install deps"                        # default-on: sandboxed when Docker is up
@@ -371,8 +372,8 @@ odek mcp --sandbox
 
 ## Key Design Properties
 
-- **Minimal Go dependencies** — all minimal-dependency Go packages from 21no.de
-- **~15 MB static binary**
+- **Minimal Go dependencies** — 8 direct modules: 4 from 21no.de (go-llm-sdk, go-mcp, go-vector, kTerminalUI) and 4 from golang.org/x
+- **~20 MB static binary**
 - **One loop, one interface** — tool implementers write `func Call(args string) (string, error)`
 - **File-based config** — no YAML, no DSL, no schema generation
 - **Sandbox on by default** (CLI) with loud unsandboxed fallback when Docker is missing — no container runtime *required*, isolation unless you opt out
@@ -425,7 +426,7 @@ odek mcp --sandbox
 | `delegate_tasks` | Spawn sub-agent OS processes |
 | `memory` | Persistent fact CRUD with cosine-merge |
 | `session_search` | Browse, search, and recall past sessions (semantic vector search) |
-| `clarify` | Ask the user a question (CLI/REPL TTY, Web UI, Telegram) |
+| `clarify` | Ask the user a question (terminal interface, CLI/REPL TTY, Web UI, Telegram) |
 | `send_message` | Send text/photo/document to Telegram |
 | `skill_load`, `skill_list` | Read the loaded skill / list available skills |
 | `list_subagent_profiles` | Discover operator-defined sub-agent capability profiles (+ built-in default) |

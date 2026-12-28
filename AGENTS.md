@@ -9,7 +9,8 @@ It provides context about the project's architecture, conventions, and how to up
 
 - **Package:** `odek` (Go module: `github.com/BackendStack21/odek`)
 - **What it is:** Minimal Go autonomous agent runtime — ReAct (Reasoning + Acting) loop with zero frameworks (stdlib + a few focused packages).
-- **Binary:** `odek` — single static binary, ~15 MB, instant startup.
+- **Binary:** `odek` — single static binary, ~20 MB, instant startup.
+- **Dependencies:** 8 direct modules. First party (21no.de): `go-llm-sdk`, `go-mcp`, `go-vector`, `kTerminalUI`. Others: `golang.org/x/{image,net,sys,term}`.
 - **Config:** Five-layer priority: `~/.odek/secrets.env` → `~/.odek/config.json` → `./odek.json` → `ODEK_*` env vars → CLI flags.
 - **Extension contract:** `odek-extension/v1` (docs/EXTENSIONS.md) — MCP server limits, artifact refs, runtime events, external session refs, execution budgets.
 - **Releases:** tag-driven (`git tag vX.Y.Z && git push --tags` builds binaries + release). See [GitHub Releases](https://github.com/BackendStack21/odek/releases).
@@ -23,6 +24,15 @@ cmd/odek/
                               --events-jsonl/--external-ref/budget flag wiring, init config templates
   dispatch.go                 CLI subcommand dispatch (+ budget.Error → exit code 4 mapping)
   shell.go                    Built-in shell tool (local or docker exec; danger-gated; optional timeout_seconds)
+  tui.go / tui_other.go       `odek` / `odek tui`: opens the full-screen interface (docs/TUI.md); stub for other systems
+  tui_backend.go              tui.Backend: one goroutine that owns the agent and the conversation, sessions, shutdown
+  tui_frames.go               What the engine and the approver report → events of the interface; history of a session
+  tui_manage.go               Records for the browser of the interface, on the functions below the serve handlers
+  tui_files.go / tui_image.go Attachments, clipboard, screenshots, images made smaller
+  tui_prompter.go             Questions asked at startup (project config, MCP servers) as sheets
+  tui_tty*.go                 Gives up the controlling terminal, job control, re-exec of a session leader
+  conversation.go             A session and its messages, shared by serve and the interface
+  surface.go                  What differs between surfaces: log name, runtime context, prompts
   serve.go                    Web UI server (HTTP + WebSocket; @-resource completion; protocol v2: delta
                               streaming, ping/pong, WS cancel, session_switch/session_new, answer_superseded + done.verified)
   serve_api.go                REST management API (/api/health, sessions search/pagination/pin/export,
@@ -190,6 +200,8 @@ internal/
   telegram/                   Telegram bot: bot.go, poller.go, handler.go, commands.go, session.go, health.go, plan.go, media_path.go,
                               session_scope.go (session-id → chat ownership check), send_fallback.go (plain-text resend when markup is rejected)
   render/                     Terminal output and narrator support
+  tui/                        Full-screen interface on kTerminalUI: transcript, composer, browser, sheets. Pure UI; everything else
+                              is behind tui.Backend, whose contract is in event.go
   narrate/                    LLM-powered emoji-rich progress messages
   redact/                     Secret redaction (20+ patterns; credential_value.go judges unquoted credential values; gate.go skips a pattern whose
                               required literals are absent — output is identical to running every pattern)
@@ -239,6 +251,9 @@ ReAct cycle: observe → think → act → repeat.
 Built-in tools include: http_request, math_eval, diff, json_query, tree, checksum, head_tail, base64, transcribe, speak, browser, read_file, write_file, search_files, patch, shell, plan, delegate_tasks, session_search, artifact_read, config_view, list_tools, list_subagent_profiles, clarify, send_message.
 `transcribe` and `vision` are registered only when their backend can run (provider backend, or the local whisper.cpp / MiniCPM-V binaries and model files); `speak` only with provider TTS; `web_search` only with a SearXNG `base_url`. `transcribe` and `vision` stay reserved against MCP shadowing (as before gating; `speak`/`web_search` are not, so existing MCP tools with those names keep working). `/api/tools` reports an unregistered gated tool (`gatedBuiltinTools`) as unavailable with the missing backend, and an explicit `tools.enabled` entry naming one warns.
 
+### Terminal interface (`cmd/odek/tui*.go`, `internal/tui/`, docs/TUI.md)
+Bare `odek` on a TTY. The agent runs in-process; serve handlers and their protocol are not involved, only the functions below them. Rules: nothing but the interface writes to the terminal (stdout/stderr are captured, the controlling terminal is given up before the first child starts); `Backend` methods without a context never block; what comes from outside passes `danger` sanitizers before it becomes an event; an approval is answerable only after its last line was on a frame that was written and the keyboard was quiet.
+
 ### Terminal Rendering (`internal/render/`)
 Vertical space compression is baked into the render paths; blank lines removed from Iteration/FinalAnswer/Summary. Raw-mode cursor uses `\r\n` for cross-platform compatibility.
 
@@ -274,7 +289,7 @@ file in pull requests unless you explicitly intend to publish a finalized
 audit snapshot.
 
 ### Platform Support
-CLI, REPL, Web UI, Telegram bot — all in a single binary.
+Terminal interface, CLI, REPL, Web UI, Telegram bot — all in a single binary.
 
 ## Testing
 
@@ -327,6 +342,10 @@ go test -run '^$' -fuzz=FuzzRedactGatedMatchesUngated -fuzztime=30s ./internal/r
 go test -fuzz=FuzzExternalRefValidate -fuzztime=30s ./internal/session/
 go test -fuzz=FuzzParseExternalRefFlag -fuzztime=30s ./cmd/odek/
 go test -fuzz=FuzzClampProjectLimits -fuzztime=30s ./internal/config/
+# Full-screen interface: random events and keys against the UI, random calls against its backend
+go test -run '^$' -fuzz=FuzzUI -fuzztime=60s -fuzzminimizetime=1x ./internal/tui/            # + FuzzDropped
+go test -race -run '^$' -fuzz=FuzzTUIBackend -fuzztime=60s -fuzzminimizetime=1x ./cmd/odek/
+TUI_MONKEY=7 go test -run TestTUIMonkey -v ./cmd/odek/                 # a minute of random keys in a real terminal
 # Classifier monotonicity targets (run with a non-root HOME, see below)
 HOME=/home/user go test -fuzz=FuzzSeparatorThenWipe -fuzztime=30s ./internal/danger/
 HOME=/home/user go test -fuzz=FuzzPipeIntoShell -fuzztime=30s ./internal/danger/

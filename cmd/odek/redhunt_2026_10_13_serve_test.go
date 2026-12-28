@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BackendStack21/odek/internal/config"
 	"github.com/BackendStack21/odek/internal/session"
 )
 
@@ -99,7 +100,7 @@ func TestRED_ServeRejectedUploadLeavesOrphanSession(t *testing.T) {
 	png := []byte{137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0}
 	req := httptest.NewRequest(http.MethodPost, "/api/uploads?name=image.png", bytes.NewReader(png))
 	rec := httptest.NewRecorder()
-	handleBrowserUpload(store, "model", workspace)(rec, req)
+	handleBrowserUpload(store, config.ResolvedConfig{Model: "model"}, workspace)(rec, req)
 	if rec.Code == http.StatusCreated {
 		t.Fatalf("precondition: upload accepted despite full pinned capacity: %s", rec.Body.String())
 	}

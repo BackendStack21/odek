@@ -27,12 +27,26 @@ import (
 // up unhandled, and a JSON envelope for the subagent contract.
 func dispatch(args []string) int {
 	if len(args) < 1 {
-		printUsage()
-		return 1
+		if !tuiAvailable() {
+			printUsage()
+			return 1
+		}
+		args = []string{"tui"}
+	} else if tuiAvailable() && strings.HasPrefix(args[0], "-") && !slices.Contains([]string{"-h", "--help", "-v", "--version"}, args[0]) {
+		args = append([]string{"tui"}, args...) // odek --no-sandbox
 	}
 
 	cmd := args[0]
 	rest := args[1:]
+	if cmd == "tui" && tuiAvailable() {
+		// Loading the configuration takes the API keys out of the
+		// environment, where the other process has to find them.
+		if code, moved, err := leaveSessionLeader(); err != nil {
+			return cliExit(err)
+		} else if moved {
+			return code
+		}
+	}
 	// Protocol children relay diagnostics through their parent once initialized.
 	// Keep version queries and read-only log queries independent of logger writes.
 	preview := cmd == "cleanup" && slices.Contains(rest, "--dry-run")
@@ -88,6 +102,8 @@ func dispatch(args []string) int {
 		return exitFor(auditCmd(rest), cliExit)
 	case "repl":
 		return exitFor(replCmd(rest), cliExit)
+	case "tui":
+		return exitFor(tuiCmd(rest), cliExit)
 	case "skill":
 		return exitFor(skillCmd(rest), cliExit)
 	case "serve":
@@ -111,6 +127,11 @@ func dispatch(args []string) int {
 	default:
 		diagnostics.Warning("cli", "unknown_command", nil)
 		fmt.Fprintf(os.Stderr, "odek: unknown command %q\n", cmd)
+		if strings.Contains(cmd, " ") {
+			// A prompt, not a command.
+			fmt.Fprintln(os.Stderr, "Send it with odek run, or start odek and write it there.")
+			return 1
+		}
 		printUsage()
 		return 1
 	}
@@ -168,7 +189,7 @@ func helpRequested(cmd string, args []string) bool {
 			return true
 		}
 		return len(args) > 1 && isHelp(args[1])
-	case "run", "continue", "repl", "init", "subagent":
+	case "run", "continue", "repl", "tui", "init", "subagent":
 		return len(args) > 0 && isHelp(args[0])
 	}
 	return false
@@ -268,7 +289,7 @@ func printVersion() {
 // commandSurface never copies an arbitrary CLI argument into metadata.
 func commandSurface(cmd string) string {
 	switch cmd {
-	case "run", "subagent", "continue", "init", "session", "audit", "repl", "skill", "serve", "mcp", "telegram", "schedule", "memory", "cleanup", "upgrade":
+	case "run", "subagent", "continue", "init", "session", "audit", "repl", "tui", "skill", "serve", "mcp", "telegram", "schedule", "memory", "cleanup", "upgrade":
 		return cmd
 	default:
 		return "cli"

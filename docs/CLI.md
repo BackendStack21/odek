@@ -4,6 +4,7 @@
 
 | Command | Description |
 |---------|-------------|
+| `odek`, `odek tui [flags]` | Full-screen terminal interface ([TUI.md](TUI.md)). Flags are those of `odek repl` and `--no-mouse`; they also work without `tui`. Without a terminal, bare `odek` prints the usage and exits with 1 |
 | `odek run [flags] <task>` | Execute a task with the agent loop (single-shot by default) |
 | `odek run --session [flags] <task>` | Execute and save conversation as a multi-turn session |
 | `odek continue [--id <id>] [flags] <task>` | Continue the most recent session (or by `--id`). Accepts the run flags that shape one turn (`--max-iter`, `--thinking`, `--thinking-budget`, `--temperature`, `--tool` / `--no-tool`, `--ctx`, `--no-color`, `--no-agents`, `--stream` / `--no-stream`, `--prompt-caching` / `--no-prompt-caching`, `--compaction` / `--no-compaction`, `--planning` / `--no-planning`, `--announce-budget` / `--no-announce-budget`, `--events-jsonl`, `--events-include-args`, `--external-ref`, `--deliver`, the budget caps, memory-extended and guard flags) with the same syntax as `odek run`. Budget caps exit with code 4 like `run`. The session keeps its provider, model, endpoint, system prompt and sandbox posture: `--model`, `--provider`, `--base-url`, `--system`, `--sandbox` / `--no-sandbox`, `--sandbox-*` and `--session` are rejected with an error. Sessions persist per completed step: Ctrl-C/SIGTERM resumes from the last step; SIGKILL may lose the in-flight step |
@@ -164,7 +165,7 @@ odek run --session --ctx schema.sql "design the migration"
 
 ### `@file` inline references
 
-Reference files directly in the task text — works in `odek run`, `odek continue`, REPL, and Web UI:
+Reference files directly in the task text — works in `odek run`, `odek continue`, REPL, the terminal interface, and Web UI:
 
 ```bash
 odek run "@README.md summarize this project"
@@ -177,6 +178,10 @@ A reference ends at whitespace, a closing `)`, `]` or `}`, or a `,` or `;`. Sent
 When `@ref` resolution fails (file not found), the reference is left as-is in the prompt.
 
 `@` references expand without an approval step, so protected paths are refused ("is a protected path and cannot be referenced") and hidden from completion: odek's trust anchors under `~/.odek`; home credential locations (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.azure`, the credential files and tool directories under `~/.config` (gcloud, gh, hub, rclone, github-copilot, op, ...), `~/.docker/config.json`, `~/.cargo/credentials`, `~/.gem/credentials`, `~/.terraform.d/credentials.tfrc.json`, `~/.password-store`, `~/.gitconfig`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.pgpass`, `~/.my.cnf`, `~/.git-credentials`, `~/.vault-token`), shell rc and history files; credential-shaped file names anywhere (`.env` files other than examples, `*.pem`, key material such as `server.key`, `id_rsa`, credential files); and system secret files such as `/etc/shadow`. See [SECURITY.md](SECURITY.md).
+
+### Terminal interface
+
+In `odek`: `/attach path`, `ctrl+v` for an image in the clipboard, `/screenshot`, or drop a file on the terminal. See [TUI.md](TUI.md#files-images-and-screenshots).
 
 ### Web UI
 
@@ -387,7 +392,7 @@ Procedure for building optimized Docker images.
 | `--sandbox-user <s>` | — | Run as user (`uid:gid`) |
 | `--no-sandbox` | — | Disable the default-on sandbox for `run` / `repl` / `serve` (same as `ODEK_NO_SANDBOX=1`). Prints a warning unless `ODEK_SUPPRESS_SANDBOX_WARNING=1`. `odek continue` does **not** accept this flag. |
 
-`odek run`, `repl`, and `serve` default the sandbox **on**. `odek continue` pins the session's stored sandbox bit (it does not inherit a new default-on). To override that pin, set `ODEK_SANDBOX=false` or `"sandbox": false` in **trusted** config (`~/.odek/config.json`) — those mark the policy explicit *before* the pin. `ODEK_NO_SANDBOX=1` does **not** override a sandboxed session on continue (it is only consulted when nothing has set `SandboxExplicit`). `odek continue` does not accept `--no-sandbox`, and project `./odek.json` `"sandbox": false` is ignored. `odek mcp` is opt-in (`--sandbox`). `odek serve` hard-fails if Docker is missing. `run` / `repl` implicit default-on degrades loudly to unsandboxed unless `ODEK_REQUIRE_SANDBOX=1`. A sandboxed `continue` is an explicit want, so a missing Docker is fatal.
+`odek`, `odek run`, `repl`, and `serve` default the sandbox **on**. `odek continue` pins the session's stored sandbox bit (it does not inherit a new default-on). To override that pin, set `ODEK_SANDBOX=false` or `"sandbox": false` in **trusted** config (`~/.odek/config.json`) — those mark the policy explicit *before* the pin. `ODEK_NO_SANDBOX=1` does **not** override a sandboxed session on continue (it is only consulted when nothing has set `SandboxExplicit`). `odek continue` does not accept `--no-sandbox`, and project `./odek.json` `"sandbox": false` is ignored. `odek mcp` is opt-in (`--sandbox`). `odek serve` hard-fails if Docker is missing. `run` / `repl` implicit default-on degrades loudly to unsandboxed unless `ODEK_REQUIRE_SANDBOX=1`. A sandboxed `continue` is an explicit want, so a missing Docker is fatal.
 
 **Project-level sandbox approval:** if `./odek.json` sets `sandbox_env`, `sandbox_image`, `sandbox_network`, `sandbox_networks`, `sandbox_compose_project`, `sandbox_pids_limit`, or `sandbox_volumes`, odek prompts for approval before applying them. In CI or scripted invocations, set `ODEK_APPROVE_PROJECT_SANDBOX=1` to auto-approve, or place sandbox config in `~/.odek/config.json` / `ODEK_*` env vars / CLI flags instead, which do not require approval.
 
