@@ -272,7 +272,9 @@ func TestTUIInTerminal(t *testing.T) {
 			tuiHome(t)
 			llm := tuiLLM(t)
 			v := newTerminal(t)
-			before, err := term.GetState(int(v.slave.Fd()))
+			// Asked of the other end: macOS revokes the slave when the leader of
+			// the session ends.
+			before, err := term.GetState(int(v.ptmx.Fd()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -323,7 +325,7 @@ func TestTUIInTerminal(t *testing.T) {
 			if code := v.wait(); code != 0 {
 				t.Errorf("exit code %d\n%s", code, v.screen())
 			}
-			after, err := term.GetState(int(v.slave.Fd()))
+			after, err := term.GetState(int(v.ptmx.Fd()))
 			if err != nil {
 				t.Fatal(err)
 			}

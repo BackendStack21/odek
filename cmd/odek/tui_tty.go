@@ -35,10 +35,17 @@ func detachTerminal() error {
 	if err != nil {
 		return nil // there is none
 	}
-	defer unix.Close(fd)
+	unix.Close(fd)
 	if err := reopenTerminal(); err != nil {
 		return fmt.Errorf("cannot detach from the terminal: %w", err)
 	}
+	// Opened only now: on macOS just /dev/tty itself knows TIOCNOTTY, and
+	// reopenTerminal has replaced whatever referred to it before.
+	fd, err = unix.Open("/dev/tty", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("cannot detach from the terminal: %w", err)
+	}
+	defer unix.Close(fd)
 	if err := unix.IoctlSetInt(fd, unix.TIOCNOTTY, 0); err != nil {
 		return fmt.Errorf("cannot detach from the terminal: %w", err)
 	}
