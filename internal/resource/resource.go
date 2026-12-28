@@ -725,7 +725,6 @@ func (s *SessionResolver) Load(ctx context.Context, id string) (string, error) {
 	if err := session.ValidateSessionID(id); err != nil {
 		return "", fmt.Errorf("resource: invalid session ID: %w", err)
 	}
-	target := filepath.Join(s.dir, id+".json")
 
 	// Same hardening as FileResolver.Load: resolve symlinks in the path and
 	// refuse anything that escapes the sessions dir — a planted symlink
@@ -736,14 +735,11 @@ func (s *SessionResolver) Load(ctx context.Context, id string) (string, error) {
 	if dirErr != nil {
 		return "", dirErr
 	}
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return "", err
-	}
-	if !pathutil.WithinRoot(resolvedDir, resolved) {
+	directTarget := filepath.Join(resolvedDir, id+".json")
+	if !pathutil.WithinRoot(resolvedDir, directTarget) {
 		return "", fmt.Errorf("resource: session file escapes sessions dir: %q", id)
 	}
-	fd, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	fd, err := os.OpenFile(directTarget, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
@@ -772,11 +768,8 @@ func (s *SessionResolver) Load(ctx context.Context, id string) (string, error) {
 		ID       string          `json:"id"`
 		Messages json.RawMessage `json:"messages"`
 	}
-	if err := json.Unmarshal(data, &transcript); err != nil {
+	if err := json.Unmarshal(data, &transcript); err != nil || transcript.ID == "" {
 		return "", fmt.Errorf("resource: invalid session transcript")
-	}
-	if transcript.ID == "" {
-		transcript.ID = id
 	}
 	if len(transcript.Messages) == 0 {
 		transcript.Messages = json.RawMessage("[]")

@@ -625,7 +625,17 @@ func extendedMemoryCmd(dir string, args []string) error {
 		if resolved.APIKey == "" {
 			return fmt.Errorf("memory extended consolidate requires an LLM backend (no API key resolved)")
 		}
-		llmClient, err := llmclient.Dial(resolved.Provider, resolved.Model, resolved.APIKey, resolved.BaseURL)
+		sdkClient, err := llmclient.NewSDK(llmclient.Options{
+			Provider:  resolved.Provider,
+			Model:     resolved.Model,
+			APIKey:    resolved.APIKey,
+			BaseURL:   resolved.BaseURL,
+			Providers: resolved.ProviderOverrides(),
+		})
+		if err != nil {
+			return err
+		}
+		llmClient, err := llmclient.New(sdkClient, resolved.Provider, resolved.Model)
 		if err != nil {
 			return err
 		}
@@ -654,7 +664,17 @@ func extendedMemoryCmd(dir string, args []string) error {
 		if resolved.APIKey == "" {
 			return fmt.Errorf("memory extended nudges requires an LLM backend (no API key resolved)")
 		}
-		llmClient, err := llmclient.Dial(resolved.Provider, resolved.Model, resolved.APIKey, resolved.BaseURL)
+		sdkClient, err := llmclient.NewSDK(llmclient.Options{
+			Provider:  resolved.Provider,
+			Model:     resolved.Model,
+			APIKey:    resolved.APIKey,
+			BaseURL:   resolved.BaseURL,
+			Providers: resolved.ProviderOverrides(),
+		})
+		if err != nil {
+			return err
+		}
+		llmClient, err := llmclient.New(sdkClient, resolved.Provider, resolved.Model)
 		if err != nil {
 			return err
 		}

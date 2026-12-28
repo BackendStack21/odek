@@ -303,7 +303,7 @@ func (s *Schedule) Next(after time.Time) time.Time {
 	for t.Before(limit) {
 		if s.month&(1<<uint(int(t.Month()))) == 0 {
 			// Jump to the first day of next month at 00:00.
-			next := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, s.loc).AddDate(0, 1, 0)
+			next := earliestWallAfter(time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, s.loc).AddDate(0, 1, 0), t)
 			if !next.After(t) {
 				next = t.Add(time.Minute)
 			}
@@ -312,7 +312,7 @@ func (s *Schedule) Next(after time.Time) time.Time {
 		}
 		if !s.dayMatches(t) {
 			// Jump to 00:00 of the next day.
-			next := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, s.loc).AddDate(0, 0, 1)
+			next := earliestWallAfter(time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, s.loc).AddDate(0, 0, 1), t)
 			if !next.After(t) {
 				next = t.Add(time.Minute)
 			}
@@ -323,8 +323,8 @@ func (s *Schedule) Next(after time.Time) time.Time {
 			// Jump to the top of the next wall-clock hour. Constructing the
 			// next hour directly avoids carrying the current minute across a
 			// repeated hour; if the local time is ambiguous or nonexistent,
-			// the progress check below falls back to minute stepping.
-			next := time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, s.loc)
+			// earliestWallAfter picks the first occurrence strictly after t.
+			next := earliestWallAfter(time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, s.loc), t)
 			if !next.After(t) {
 				next = t.Add(time.Minute)
 			}
@@ -378,6 +378,25 @@ func (s *Schedule) nextFixed(after time.Time) time.Time {
 			return best
 		}
 	}
+}
+
+// earliestWallAfter shifts a wall-clock instant constructed by time.Date back
+// to the first occurrence of that same wall time on fall-back DST transitions
+// whenever that earlier occurrence is still strictly after ref.
+func earliestWallAfter(t, ref time.Time) time.Time {
+	y, mo, d := t.Date()
+	h, min := t.Hour(), t.Minute()
+	_, off := t.Zone()
+	for _, back := range []time.Duration{2 * time.Hour, time.Hour, 30 * time.Minute} {
+		e := t.Add(-back)
+		if !e.After(ref) {
+			continue
+		}
+		if _, o := e.Zone(); o != off && e.Year() == y && e.Month() == mo && e.Day() == d && e.Hour() == h && e.Minute() == min {
+			return e
+		}
+	}
+	return t
 }
 
 // resolveWall maps a civil wall-clock time to one instant: the first

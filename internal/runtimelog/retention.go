@@ -125,6 +125,14 @@ func PruneAtStartup(ctx context.Context, opts Options) (int, error) {
 			return removed, err
 		}
 	} else {
+		if _, err := os.Lstat(filepath.Dir(opts.Path)); os.IsNotExist(err) {
+			return 0, nil
+		}
+		if excess, err := ExcessBackupPaths(opts.Path, opts.MaxFiles); err != nil {
+			return 0, err
+		} else if len(excess) == 0 {
+			return 0, nil
+		}
 		release, err := lock(opts.Path)
 		if err != nil {
 			return 0, err

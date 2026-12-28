@@ -140,8 +140,8 @@ func (s *Scheduler) Reload() {
 func (s *Scheduler) Run(ctx context.Context) error {
 	stopHeartbeat := s.startHeartbeat(ctx)
 	defer stopHeartbeat()
-	s.reconcile(s.opts.Now())
 	lastMod := s.store.ModTime()
+	s.reconcile(s.opts.Now())
 
 	reload := time.NewTicker(s.opts.ReloadEvery)
 	defer reload.Stop()

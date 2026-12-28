@@ -675,17 +675,20 @@ func containsKeyword(kws []string, filter string) bool {
 // the file's parent directory is removed, mirroring the loader's
 // one-directory-per-skill layout.
 func (sm *SkillManager) DeleteSkill(name string) error {
-	skill, err := findAnySkill(sm, name)
+	skillPath, err := findAnySkillPath(sm, name)
 	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(filepath.Dir(skill.Source.Path)); err != nil {
+	if err := os.RemoveAll(filepath.Dir(skillPath)); err != nil {
 		return fmt.Errorf("skill delete: remove: %w", err)
 	}
 	sm.MarkDirty()
 	sm.Reload()
-	if sm.Notifier != nil {
-		sm.Notifier.Notify(SkillEvent{
+	sm.mu.RLock()
+	notifier := sm.Notifier
+	sm.mu.RUnlock()
+	if notifier != nil {
+		notifier.Notify(SkillEvent{
 			Type:      "deleted",
 			SkillName: name,
 			Timestamp: time.Now().UTC(),
@@ -694,17 +697,22 @@ func (sm *SkillManager) DeleteSkill(name string) error {
 	return nil
 }
 
-// findAnySkill searches for a skill in both auto-load and lazy lists.
-func findAnySkill(sm *SkillManager, name string) (*Skill, error) {
+// findAnySkillPath searches for a skill under sm.mu.RLock and returns its file path.
+func findAnySkillPath(sm *SkillManager, name string) (string, error) {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if sm.Result == nil {
+		return "", fmt.Errorf("skill %q not found", name)
+	}
 	for i := range sm.Result.AutoLoad {
 		if sm.Result.AutoLoad[i].Name == name {
-			return &sm.Result.AutoLoad[i], nil
+			return sm.Result.AutoLoad[i].Source.Path, nil
 		}
 	}
 	for i := range sm.Result.Lazy {
 		if sm.Result.Lazy[i].Name == name {
-			return &sm.Result.Lazy[i], nil
+			return sm.Result.Lazy[i].Source.Path, nil
 		}
 	}
-	return nil, fmt.Errorf("skill %q not found", name)
+	return "", fmt.Errorf("skill %q not found", name)
 }

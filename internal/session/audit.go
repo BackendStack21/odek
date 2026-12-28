@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -456,10 +457,19 @@ func (s *AuditStore) appendLine(sessionID, path string, preSize int64, rec audit
 			line = append([]byte{'\n'}, line...)
 		}
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		diagnostics.Report("audit", "append", sessionID, err)
 		return err
+	}
+	if fi, serr := f.Stat(); serr != nil {
+		f.Close()
+		diagnostics.Report("audit", "append", sessionID, serr)
+		return serr
+	} else if !fi.Mode().IsRegular() {
+		f.Close()
+		diagnostics.Report("audit", "append", sessionID, errAuditUnreadableTarget)
+		return errAuditUnreadableTarget
 	}
 	if _, err := f.Write(line); err != nil {
 		f.Close()

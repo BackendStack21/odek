@@ -1071,7 +1071,7 @@ func NewLLMRanker(llm LLMClient) RankStrategy {
 		}
 
 		resp = strings.TrimSpace(resp)
-		if resp == "none" {
+		if strings.EqualFold(strings.TrimRight(resp, ".!"), "none") {
 			// The ranker examined the candidates and explicitly judged none
 			// relevant — signal that distinctly from a rerank failure so the
 			// caller returns an empty result instead of unranked candidates.
@@ -1087,13 +1087,14 @@ func NewLLMRanker(llm LLMClient) RankStrategy {
 			if p == "" {
 				continue
 			}
-			idx := 0
+			idx, hasDigit := 0, false
 			for _, c := range p {
 				if c >= '0' && c <= '9' {
 					idx = idx*10 + int(c-'0')
+					hasDigit = true
 				}
 			}
-			if idx >= 0 && idx < len(episodes) && !seen[idx] {
+			if hasDigit && idx >= 0 && idx < len(episodes) && !seen[idx] {
 				ranked = append(ranked, episodes[idx])
 				seen[idx] = true
 			}
