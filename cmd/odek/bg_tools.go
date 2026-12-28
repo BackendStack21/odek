@@ -398,6 +398,7 @@ func (t *bgStartTool) CallContext(ctx context.Context, args string) (string, err
 	}
 	approvedRisk, unreadTargets := shellScriptGate(ctx, p.Command)
 	approvedEffects := danger.Analyze(p.Command).Effects
+	t.shell.SetContext(ctx)
 	if err := t.shell.checkApprovalGated(p.Command, "background job", unreadTargets); err != nil {
 		return "", err
 	}

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	ktui "github.com/BackendStack21/kTerminalUI"
 )
@@ -36,7 +37,7 @@ func foreign(line string, st ktui.Style) []ktui.Span {
 		if r < 0x80 {
 			continue
 		}
-		end := i + len(string(r))
+		end := i + utf8.RuneLen(r)
 		if n := len(spans); n > 0 && spans[n-1].To == i {
 			spans[n-1].To = end
 		} else {

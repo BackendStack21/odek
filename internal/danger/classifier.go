@@ -4428,7 +4428,7 @@ func classifyResourceToken(tok string) RiskClass {
 	path := expandShellTokenPath(tok)
 	if memoPathExists(path) {
 		if resolved, err := resolvePathTarget(path); err == nil {
-			if isSensitivePath(resolved) || isSensitiveOdekPath(resolved) {
+			if isSensitivePath(resolved) || isSensitiveOdekPath(resolved) || credentialPathToken(resolved) {
 				return SystemWrite
 			}
 		}

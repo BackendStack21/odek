@@ -412,7 +412,7 @@ func (m *Manager) wait(sessionID string, e *jobEntry) {
 		Status:      e.job.Status,
 		ExitCode:    e.job.ExitCode,
 		Duration:    now.Sub(e.job.StartedAt),
-		OutputBytes: e.ring.dropped + int64(len(e.ring.buf)),
+		OutputBytes: e.ring.size(),
 		Tail:        e.ring.tail(maxTailBytes),
 	}
 	m.enqueueNoticeLocked(sessionID, notice)

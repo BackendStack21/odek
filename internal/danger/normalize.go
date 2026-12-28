@@ -168,10 +168,16 @@ func isStrippedControl(r rune) bool {
 // NormalizeForScan would strip. It is used to flag stealth-character evasion
 // even when the normalized text does not match a blacklist pattern.
 func ContainsInvisible(s string) bool {
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		if s[i] < utf8.RuneSelf {
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
 		if isInvisible(r) {
 			return true
 		}
+		i += size
 	}
 	return false
 }
@@ -191,24 +197,44 @@ func normalizeScan(text string, separatorsAsSpace bool) string {
 	var b strings.Builder
 	b.Grow(len(text))
 	prevSpace := true // leading whitespace is dropped
+	hasNonASCII := false
 	for i := 0; i < len(text); {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		if r == 0x1b {
-			// An ANSI CSI sequence (ESC [ params final) renders as nothing:
-			// drop it as a unit rather than leaving its parameters behind.
-			if n := ansiCSILen(text[i:]); n > 0 {
-				i += n
-				if separatorsAsSpace && !prevSpace {
+		c := text[i]
+		if c < utf8.RuneSelf {
+			if c == 0x1b {
+				if n := ansiCSILen(text[i:]); n > 0 {
+					i += n
+					if separatorsAsSpace && !prevSpace {
+						b.WriteByte(' ')
+						prevSpace = true
+					}
+					continue
+				}
+			}
+			i++
+			if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '`' || c >= '{' && c <= '~' {
+				b.WriteByte(c)
+				prevSpace = false
+				continue
+			}
+			if c >= 'A' && c <= 'Z' {
+				b.WriteByte(c + ('a' - 'A'))
+				prevSpace = false
+				continue
+			}
+			if c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' || (c >= 0x1c && c <= 0x1f && separatorsAsSpace) {
+				if !prevSpace {
 					b.WriteByte(' ')
 					prevSpace = true
 				}
 				continue
 			}
+			// Remaining ASCII bytes are C0 controls or DEL: stripped.
+			continue
 		}
+		hasNonASCII = true
+		r, size := utf8.DecodeRuneInString(text[i:])
 		i += size
-		if r >= 0x1c && r <= 0x1f && separatorsAsSpace {
-			r = ' '
-		}
 		if isInvisible(r) || isStrippedControl(r) {
 			continue
 		}
@@ -225,7 +251,11 @@ func normalizeScan(text string, separatorsAsSpace bool) string {
 		b.WriteRune(r)
 		prevSpace = false
 	}
-	return strings.ToLower(strings.TrimSuffix(b.String(), " "))
+	out := strings.TrimSuffix(b.String(), " ")
+	if hasNonASCII {
+		return strings.ToLower(out)
+	}
+	return out
 }
 
 // isScanControl reports whether r is a control character the scan reads as
@@ -367,19 +397,40 @@ func ansiCSILen(s string) int {
 // alphanumeric ranges fold to lower case, which is the case the scan patterns
 // are written in.
 func FoldHomoglyphs(text string) string {
+	// Fast path: every entry in homoglyphMap and foldStyledRune is >= 0x80.
+	// Return text unchanged with zero allocations when it is pure ASCII or
+	// contains no foldable non-ASCII rune.
 	var b strings.Builder
-	b.Grow(len(text))
-	for _, r := range text {
-		if rep, ok := homoglyphMap[r]; ok {
-			b.WriteRune(rep)
+	copied := 0
+	for i := 0; i < len(text); {
+		if text[i] < utf8.RuneSelf {
+			i++
 			continue
 		}
-		if rep, ok := foldStyledRune(r); ok {
-			b.WriteRune(rep)
-			continue
+		r, size := utf8.DecodeRuneInString(text[i:])
+		rep, ok := homoglyphMap[r]
+		if !ok {
+			rep, ok = foldStyledRune(r)
 		}
-		b.WriteRune(r)
+		if !ok && r == utf8.RuneError && size == 1 {
+			// Match `for _, r := range text` by replacing invalid UTF-8 bytes
+			// with U+FFFD rather than preserving raw invalid bytes.
+			rep, ok = utf8.RuneError, true
+		}
+		if ok {
+			if copied == 0 {
+				b.Grow(len(text))
+			}
+			b.WriteString(text[copied:i])
+			b.WriteRune(rep)
+			copied = i + size
+		}
+		i += size
 	}
+	if copied == 0 {
+		return text
+	}
+	b.WriteString(text[copied:])
 	return b.String()
 }
 
@@ -434,15 +485,31 @@ func foldStyledRune(r rune) (rune, bool) {
 func HasConfusableScript(s string) bool {
 	hasLatin := false
 	hasConfusable := false
-	for _, r := range s {
-		if unicode.Is(unicode.Latin, r) {
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if !hasLatin && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+				hasLatin = true
+				if hasConfusable {
+					return true
+				}
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if !hasLatin && unicode.Is(unicode.Latin, r) {
 			hasLatin = true
 		}
-		if unicode.Is(unicode.Cyrillic, r) ||
+		if !hasConfusable && (unicode.Is(unicode.Cyrillic, r) ||
 			unicode.Is(unicode.Greek, r) ||
-			unicode.Is(unicode.Han, r) {
+			unicode.Is(unicode.Han, r)) {
 			hasConfusable = true
 		}
+		if hasLatin && hasConfusable {
+			return true
+		}
 	}
-	return hasLatin && hasConfusable
+	return false
 }

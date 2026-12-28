@@ -1320,7 +1320,7 @@ func expandEnv(s string) string {
 		if s[j+1] == '{' {
 			i = j + 1 + len(name) + 2 // ${VAR}
 		}
-		buf.WriteString(os.Getenv(name))
+		buf.WriteString(providerEnv(name))
 	}
 	buf.WriteString(s[i:])
 	return buf.String()
@@ -2214,7 +2214,7 @@ func LoadConfig(cli CLIFlags) ResolvedConfig {
 	if v := envString("BASE_URL"); v != "" {
 		cfg.BaseURL = v
 	}
-	if v := envString("API_KEY"); v != "" {
+	if v := providerEnv("ODEK_API_KEY"); v != "" {
 		cfg.APIKey = v
 	}
 	if v := envString("THINKING"); v != "" {

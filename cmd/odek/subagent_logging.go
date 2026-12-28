@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BackendStack21/odek/internal/events"
@@ -120,9 +121,11 @@ func (t *delegateTasksTool) relayRuntimeRecord(taskID, line string, a *subagentA
 
 // boundedStderr counts diagnostics without retaining private child output.
 // The default runtime log records only the byte count; raw text never enters it.
-type boundedStderr struct{ n int64 }
+type boundedStderr struct{ n atomic.Int64 }
 
-func (b *boundedStderr) Write(p []byte) (int, error) { b.n += int64(len(p)); return len(p), nil }
+func (b *boundedStderr) Write(p []byte) (int, error) { b.n.Add(int64(len(p))); return len(p), nil }
+
+func (b *boundedStderr) Bytes() int64 { return b.n.Load() }
 
 var _ io.Writer = (*boundedStderr)(nil)
 

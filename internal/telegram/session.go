@@ -745,6 +745,7 @@ func (sm *SessionManager) PruneSessions(chatID int64, days int) (int, error) {
 		return 0, fmt.Errorf("list sessions: %w", err)
 	}
 
+	activeID := fmt.Sprintf("tg-%d", chatID)
 	removed := 0
 	for _, s := range all {
 		if !sessionIDBelongsToChat(s.ID, chatID) {
@@ -753,6 +754,11 @@ func (sm *SessionManager) PruneSessions(chatID int64, days int) (int, error) {
 		if s.UpdatedAt.Before(before) {
 			if err := sm.Store.Delete(s.ID); err != nil {
 				return removed, fmt.Errorf("delete session %s: %w", s.ID, err)
+			}
+			if s.ID == activeID {
+				sm.Mu.Lock()
+				delete(sm.Cache, chatID)
+				sm.Mu.Unlock()
 			}
 			removed++
 		}

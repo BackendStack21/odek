@@ -1414,14 +1414,18 @@ func (t *PlanTool) Description() string {
 		"tools succeed; do not self-certify. Plans without checks remain advisory."
 }
 
+func planCheckItemSchema() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{
+		"id": map[string]any{"type": "string"}, "description": map[string]any{"type": "string"},
+		"tool": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"},
+	}, "required": []string{"id", "description", "tool", "arguments"}}
+}
+
 func planChecksSchema() map[string]any {
 	return map[string]any{
 		"type": "array", "maxItems": maxPlanChecks,
 		"description": "Optional checks with exact tool arguments. In revise edit, append only; IDs must not duplicate existing checks. Invoke tools separately through normal approval; only actual outcomes can pass checks.",
-		"items": map[string]any{"type": "object", "properties": map[string]any{
-			"id": map[string]any{"type": "string"}, "description": map[string]any{"type": "string"},
-			"tool": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"},
-		}, "required": []string{"id", "description", "tool", "arguments"}},
+		"items":       planCheckItemSchema(),
 	}
 }
 
@@ -1466,6 +1470,7 @@ func (t *PlanTool) Schema() any {
 			},
 			"check_id":      map[string]any{"type": "string", "maxLength": maxPlanCheckIDChars, "description": "check_replace only: the check being replaced."},
 			"justification": map[string]any{"type": "string", "maxLength": maxPlanCheckDescChars, "description": "check_replace only: mandatory why the check is dead/stale; audit-trailed."},
+			"replacement":   planCheckItemSchema(),
 			"evidence_note": map[string]any{"type": "string", "maxLength": maxPlanCheckDescChars, "description": "check_replace only: mark the check satisfied by equivalent verification that ran via other tools."},
 			"reason":        map[string]any{"type": "string", "maxLength": maxRevisionReason, "description": "revise only: bounded reason for the change."},
 			"operations": map[string]any{

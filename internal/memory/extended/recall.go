@@ -241,9 +241,6 @@ func (r *Recall) recallAtoms(ctx context.Context, principal, search string, rece
 					r.trackErr(err)
 					continue
 				}
-				// Follow-up anticipation: recall convention/file/error atoms from
-				// the same candidate set instead of re-running the search.
-				predicted = append(predicted, filterScoredByType(predicted, []string{TypeConvention, TypeFile, TypeError})...)
 				for _, s := range predicted {
 					// Weight predicted-intent matches by the intent's confidence
 					// so a speculative intent cannot outrank literal matches.
@@ -521,13 +518,14 @@ func (r *Recall) rerank(ctx context.Context, query string, scored []scoredAtomMe
 		if p == "" {
 			continue
 		}
-		idx := 0
+		idx, hasDigit := 0, false
 		for _, c := range p {
 			if c >= '0' && c <= '9' {
 				idx = idx*10 + int(c-'0')
+				hasDigit = true
 			}
 		}
-		if idx >= 0 && idx < len(scored) && !seen[idx] {
+		if hasDigit && idx >= 0 && idx < len(scored) && !seen[idx] {
 			ordered = append(ordered, scored[idx])
 			seen[idx] = true
 		}

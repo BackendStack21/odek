@@ -1015,7 +1015,7 @@ func subagentCmd(args []string) error {
 	wireCtx := subagentWireContext{
 		Profile: profileName,
 		MaxRisk: effectiveMaxRisk(&resolved.Dangerous),
-		Budget:  newSubagentWireBudget(resolved.Limits, cfg.timeout, cfg.maxIter),
+		Budget:  newSubagentWireBudget(resolved.Limits.ResolveForModel(resolved.Model), cfg.timeout, cfg.maxIter),
 		Cost:    newSubagentCostEstimator(resolved.Limits, resolved.Model),
 		Usage: func() (int64, int64) {
 			if agent == nil {
@@ -1110,6 +1110,11 @@ func subagentCmd(args []string) error {
 		// config, never from parent-supplied text.
 		systemMsg = withSandboxEnvironment(systemMsg, subContainerName)
 		sandboxCleanup = cleanup
+		defer func() {
+			if agent == nil && sandboxCleanup != nil {
+				_ = sandboxCleanup()
+			}
+		}()
 	}
 
 	// Two-stage deadline (graceful finalization): the soft deadline

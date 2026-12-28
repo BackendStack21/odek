@@ -228,7 +228,7 @@ func (c *Client) httpCall(ctx context.Context, method string, params json.RawMes
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("http %d: %s", resp.StatusCode, truncateForError(body, 512))
 	}
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/event-stream") {
 		return c.matchSSEFrame(body, id)
 	}
 
@@ -327,6 +327,9 @@ func (c *Client) matchSSEFrame(body []byte, id int) (json.RawMessage, error) {
 // Without this, a notification or out-of-order frame is silently returned as
 // the answer (an empty result) instead of an error.
 func (c *Client) matchedResult(r response, id int) (json.RawMessage, error) {
+	if r.Method != "" {
+		return nil, fmt.Errorf("unexpected JSON-RPC request/notification frame %q in response", r.Method)
+	}
 	if r.ID != id {
 		return nil, fmt.Errorf("response id %d does not match request id %d", r.ID, id)
 	}

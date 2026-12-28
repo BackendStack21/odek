@@ -74,6 +74,7 @@ type TelegramApprover struct {
 	// shortened card never grants blanket trust for the entries it cut.
 	batchElided bool
 	log         Logger
+	cancelOnce  sync.Once
 	cancel      chan struct{} // closed by Cancel() to interrupt waiting PromptCommand
 
 	// ChatID is the Telegram chat where approval prompts are sent.
@@ -145,14 +146,11 @@ func (a *TelegramApprover) SetLogger(l Logger) {
 }
 
 // Cancel interrupts any pending PromptCommand by closing the cancel channel.
-// Safe to call multiple times — subsequent calls are no-ops.
+// Safe to call concurrently or multiple times — subsequent calls are no-ops.
 func (a *TelegramApprover) Cancel() {
-	select {
-	case <-a.cancel:
-		// Already closed.
-	default:
+	a.cancelOnce.Do(func() {
 		close(a.cancel)
-	}
+	})
 }
 
 // shouldFriction reports whether the user has approved at least
@@ -253,6 +251,11 @@ func (a *TelegramApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, des
 			}
 		}
 	}
+	select {
+	case <-a.cancel:
+		return fmt.Errorf("operation cancelled: %s", danger.SanitizeInline(cmd))
+	default:
+	}
 	a.mu.Lock()
 	if a.requireUser && a.userID == 0 {
 		a.mu.Unlock()
@@ -346,6 +349,11 @@ func (a *TelegramApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, des
 	// Wait for response, cancellation, or timeout.
 	select {
 	case action := <-pr.resp:
+		select {
+		case <-a.cancel:
+			return fmt.Errorf("operation cancelled: %s", danger.SanitizeInline(cmd))
+		default:
+		}
 		// Edit the approval message to remove buttons and show the user's decision.
 		answerText := ""
 		switch action {

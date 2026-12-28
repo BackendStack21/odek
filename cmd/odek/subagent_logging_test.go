@@ -274,7 +274,7 @@ func TestSubagentStderrCountsWithoutRetainingContent(t *testing.T) {
 			t.Fatalf("write=%d,%v", n, err)
 		}
 	}
-	if b.n != int64(len("private error")+6*(1<<16)) {
+	if b.Bytes() != int64(len("private error")+6*(1<<16)) {
 		t.Fatal("wrong diagnostic byte count")
 	}
 }

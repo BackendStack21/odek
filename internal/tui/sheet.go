@@ -238,12 +238,10 @@ func (s *approvalSheet) draw(u *UI, v ktui.View, focus bool) {
 	where.PrintFit(2, 0, th.quiet, facts)
 
 	if s.held != "" {
-		if d := now.Sub(s.heldAt); d >= holdFor {
-			u.settleApproval(s, s.held)
-			return
-		} else {
-			u.after(holdFor - d)
-		}
+		// Always schedule a follow-up tick while held (u.after clamps <=0 to a
+		// short non-zero delay) so a mid-frame expiry between settleHeldApproval
+		// and draw can never leave the sheet frozen waiting for another event.
+		u.after(holdFor - now.Sub(s.heldAt))
 	}
 	keys.CutLeft(2)
 	st := th.quiet
@@ -374,6 +372,18 @@ func (s *approvalSheet) within(top int) int {
 		top = min(top, s.read)
 	}
 	return max(top, 0)
+}
+
+// settleHeldApproval settles any front approval whose hold window elapsed
+// before the frame is drawn so dismissed sheets never render half-drawn.
+func (u *UI) settleHeldApproval() {
+	for len(u.asks) > 0 {
+		s, ok := u.asks[0].(*approvalSheet)
+		if !ok || s.held == "" || u.now().Sub(s.heldAt) < holdFor {
+			return
+		}
+		u.settleApproval(s, s.held)
+	}
 }
 
 // settleApproval gives the answer, once, and goes on to the next question.

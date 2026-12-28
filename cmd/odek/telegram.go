@@ -1502,9 +1502,9 @@ func gracefulRestart(bot *telegram.Bot) {
 
 		// Best-effort notification — the API call might fail during shutdown.
 		if _, err := bot.SendMessage(chatID,
-			"🔄 *Bot restarting* — your current task was interrupted.\n\n"+
-				"Your conversation has been saved. The new instance will be ready "+
-				"in a few seconds. Use `/resume` to continue or `/new` to start fresh.",
+			"🔄 *Bot restarting* — your current task was interrupted\\.\n\n"+
+				"Your conversation has been saved\\. The new instance will be ready "+
+				"in a few seconds\\. Use `/resume` to continue or `/new` to start fresh\\.",
 			&telegram.SendOpts{ParseMode: telegram.ParseModeMarkdownV2}); err != nil {
 			fmt.Fprintf(os.Stderr, "odek telegram: restart notify chat %d: %v\n", chatID, err)
 		}
@@ -1574,9 +1574,10 @@ func gracefulRestart(bot *telegram.Bot) {
 	if instanceLockRef != nil {
 		instanceLockRef()
 	}
-	// Close the embedded scheduler's MCP connections before exiting — os.Exit
-	// skips deferred cleanup, so without this the MCP child processes (e.g.
-	// Playwright/Chromium) would leak across every restart.
+	// Close background jobs and MCP connections before exiting — os.Exit
+	// skips deferred cleanup, so without this background jobs and MCP child
+	// processes would leak across every restart.
+	shutdownAllBGRuntimes()
 	if mcpCleanupRef != nil {
 		mcpCleanupRef()
 	}
@@ -1911,15 +1912,16 @@ func runChatTurn(
 	delete(sessionManager.Cache, chatID)
 	sessionManager.Mu.Unlock()
 
+	// Snapshot generation BEFORE GetOrCreate so a /resume racing between
+	// GetOrCreate and SaveCheckpointAt cannot be silently overwritten.
+	turnGen := sessionManager.Generation(chatID)
+
 	// Get or create the session for this chat.
 	cs, err := sessionManager.GetOrCreate(chatID)
 	if err != nil {
 		reportError(bot, chatID, messageID, "Failed to create session: "+err.Error())
 		return
 	}
-	// A /resume while this turn runs advances the generation; the turn's
-	// per-step saves then drop instead of overwriting the resumed session.
-	turnGen := sessionManager.Generation(chatID)
 
 	// Ensure the system prompt is messages[0] before the agent runs.
 	cs.Messages = seedSystemMessage(cs.Messages, systemMessage)
@@ -1937,8 +1939,11 @@ func runChatTurn(
 	cs.Messages = append(cs.Messages, telegramTurnUserMessage(text, wake))
 	cs.LastActive = time.Now()
 
-	// Persist the prompt through the revision-aware manager before execution.
-	if err := sessionManager.SaveCheckpoint(chatID, cs.Messages); err != nil {
+	// Persist the prompt through the generation-aware manager before execution.
+	if err := sessionManager.SaveCheckpointAt(chatID, turnGen, cs.Messages); err != nil {
+		if errors.Is(err, telegram.ErrStaleGeneration) {
+			return
+		}
 		reportError(bot, chatID, messageID, "Failed to preserve prompt: "+err.Error())
 		return
 	}

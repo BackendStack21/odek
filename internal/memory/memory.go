@@ -74,9 +74,6 @@ func lockFactsDir(dir string) (func(), error) {
 	}, nil
 }
 
-// Default memory dir relative to ~/.odek/
-const defaultMemoryDir = "memory"
-
 // Default buffer size (lines).
 const defaultBufferLines = 20
 
@@ -457,12 +454,7 @@ func (m *MemoryManager) FormatUserStateContext(ctx context.Context) string {
 	if m.extended == nil {
 		return ""
 	}
-	stateCtx := m.extended.FormatUserStateContext(ctx)
-	if stateCtx == "" {
-		return ""
-	}
-	m.markPromptDirty()
-	return stateCtx
+	return m.extended.FormatUserStateContext(ctx)
 }
 
 // FormatReturnAfterBreak generates a resume summary from Extended Memory.
@@ -768,15 +760,28 @@ func (m *MemoryManager) maybeConsolidateAtCap(target string, mutated bool) {
 		return
 	}
 	m.RunBackground(func() {
+		failed := false
 		defer func() {
+			if failed {
+				// Clear pending bits BEFORE releasing inFlight so a newly
+				// launched pass's pending triggers cannot be erased.
+				m.consumeCapPending()
+				m.capConsolidateInFlight.Store(false)
+				return
+			}
 			m.capConsolidateInFlight.Store(false)
 			// A trigger that arrived between the final consume and this
 			// release set its bit while inFlight still read true (its CAS
 			// failed) — it would strand until the next crossing. Re-check
-			// and relaunch; the relaunch is cooldown-gated so this cannot
-			// spin.
-			if mask := m.capConsolidatePending.Load(); mask != 0 {
-				m.maybeConsolidateAtCap(target, true)
+			// and relaunch using the pending target; preserve any other
+			// pending target bit in the mask so it isn't dropped.
+			if mask := m.consumeCapPending(); mask != 0 {
+				if next, ok := takeOverPending(mask, target); ok {
+					if rem := mask &^ capTargetBit(next); rem != 0 {
+						m.capConsolidatePending.Or(rem)
+					}
+					m.maybeConsolidateAtCap(next, true)
+				}
 			}
 		}()
 
@@ -790,10 +795,12 @@ func (m *MemoryManager) maybeConsolidateAtCap(target string, mutated bool) {
 				preview, perr := m.PreviewConsolidation(target)
 				if perr != nil {
 					log.Printf("memory: cap-triggered consolidation preview (%s): %v", target, perr)
+					failed = true
 					return
 				}
 				if aerr := m.ApplyConsolidation(target, preview); aerr != nil {
 					log.Printf("memory: cap-triggered consolidation apply (%s): %v", target, aerr)
+					failed = true
 					return
 				}
 				m.lastCapConsolidateUnix.Store(time.Now().Unix())

@@ -756,7 +756,7 @@ func yamlSafeScalar(s string) string {
 	case !strings.Contains(s, `'`):
 		return `'` + s + `'`
 	default:
-		return strings.ReplaceAll(s, `"`, `'`)
+		return `"` + strings.ReplaceAll(s, `"`, `'`) + `"`
 	}
 }
 

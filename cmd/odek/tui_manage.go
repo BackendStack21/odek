@@ -222,7 +222,10 @@ func (b *tuiBackend) deleteSession(ctx context.Context, env *tuiEnv, id string) 
 		danger.ForgetReadLedger(id)
 		return nil
 	}
-	if next := b.target.Load(); id != b.info.currentSessionID() && (next == nil || id != *next) {
+	b.mu.Lock()
+	canFast := id != b.info.currentSessionID() && b.opening[id] == 0 && !b.creating
+	b.mu.Unlock()
+	if canFast {
 		return changed("deleted"), remove() // whatever goes on in the open one
 	}
 	err := b.inOrder(ctx, func() error {

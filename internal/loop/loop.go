@@ -1221,7 +1221,7 @@ func estimateToolDefs(defs []llmclient.ToolDef) int {
 		total += estimateTokens(d.Name)
 		total += estimateTokens(d.Description)
 		if len(d.Parameters) > 0 {
-			total += estimateTokens(string(d.Parameters))
+			total += (len(d.Parameters) + 3) / 4
 		}
 	}
 	return total
@@ -1446,7 +1446,12 @@ func (e *Engine) trimContext(ctx context.Context, messages []session.Message, to
 
 	head := e.headLen(messages)
 
-	// Pass 1 — graduated truncation: replace old, large tool results with a
+	if totalTokens <= budget {
+		e.lastEstimatedTotal = totalTokens
+		return messages
+	}
+
+	// Pass 1 — truncate older tool results to a
 	// short marker before resorting to deleting whole turn groups. The most
 	// recent complete act batches and the protected head are never touched.
 	truncated := 0
@@ -2844,13 +2849,21 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 		e.cancelDigestSideCall()
 		if cause, expired := budget.As(context.Cause(ctx)); expired {
 			if _, already := budget.As(err); !already {
+				prevAnswer := answer
 				answer, messages, err = e.budgetExceeded(ctx, messages, cause, 0)
+				if prevAnswer != "" {
+					answer = prevAnswer
+				}
 			}
 		}
 		if e.budget != nil {
 			if berr := e.budget.CheckUsageWithCache(int64(e.TotalInputTokens), int64(e.TotalCacheReadTokens), int64(e.TotalCacheCreationTokens), int64(e.TotalOutputTokens)); berr != nil {
 				if err == nil {
+					prevAnswer := answer
 					answer, messages, err = e.budgetExceeded(ctx, messages, berr, 0)
+					if prevAnswer != "" {
+						answer = prevAnswer
+					}
 				}
 			}
 		}

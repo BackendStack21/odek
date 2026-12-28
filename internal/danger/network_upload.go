@@ -2,6 +2,7 @@ package danger
 
 import (
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -565,14 +566,32 @@ func curlClassifyURL(u string, v *transferVerdict) {
 // fileURLReadClass classifies the local read a file: URL performs the way a
 // cat of the same path would be classified.
 func fileURLReadClass(rest string) RiskClass {
-	rest = strings.TrimLeft(rest, "/")
-	rest = strings.TrimPrefix(rest, "localhost/")
-	path := "/" + strings.TrimLeft(rest, "/")
-	if decoded, err := url.PathUnescape(path); err == nil {
+	var path string
+	if u, err := url.Parse("file:" + rest); err == nil && u.Path != "" {
+		path = u.Path
+	} else {
+		// curl strips ?query and #fragment even when they contain malformed
+		// percent-escapes that make Go's url.Parse fail.
+		raw := rest
+		if i := strings.IndexAny(raw, "?#"); i >= 0 {
+			raw = raw[:i]
+		}
+		trimmed := strings.TrimLeft(raw, "/")
+		if strings.HasPrefix(raw, "//") && !strings.HasPrefix(raw, "///") {
+			if _, after, ok := strings.Cut(trimmed, "/"); ok {
+				trimmed = after
+			}
+		}
+		path = "/" + strings.TrimLeft(trimmed, "/")
+		decoded, err := url.PathUnescape(path)
+		if err != nil {
+			return SystemWrite
+		}
 		path = decoded
 	}
+	path = filepath.Clean(path)
 	cls := classifyResourceToken(path)
-	if touchesSystemPath([]string{path}) {
+	if touchesSystemPath([]string{path}) || credentialPathToken(path) {
 		cls = worstOf(cls, SystemWrite)
 	}
 	return cls

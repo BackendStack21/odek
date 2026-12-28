@@ -226,6 +226,11 @@ func (c *tgWakeController) fire() {
 		c.mu.Unlock()
 		return
 	}
+	select {
+	case <-stopped:
+		return
+	default:
+	}
 	c.dispatch(c.chatID, tgWakePreamble)
 }
 

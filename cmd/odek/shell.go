@@ -50,12 +50,15 @@ const maxShellOutputBytes = 1 << 20 // 1 MiB
 // limitWriter wraps a bytes.Buffer and drops further writes once the total
 // size would exceed limit, recording that output was truncated.
 type limitWriter struct {
+	mu        sync.Mutex
 	buf       *bytes.Buffer
 	limit     int
 	truncated bool
 }
 
 func (w *limitWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.truncated {
 		return len(p), nil
 	}
@@ -76,6 +79,12 @@ func (w *limitWriter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return w.buf.Write(p)
+}
+
+func (w *limitWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
 }
 
 // shellTool is odek's built-in tool that lets the agent run shell commands.
@@ -271,13 +280,13 @@ func (t *shellTool) Call(args string) (string, error) {
 		return "", fmt.Errorf("shell: command cancelled: %s", input.Command)
 	}
 
-	output := outBuf.String()
-	stderrStr := strings.TrimSpace(errBuf.String())
+	output := outW.String()
+	stderrStr := strings.TrimSpace(errW.String())
 
 	// Only a complete, successful host cat can issue a delivery receipt.
 	// Partial viewers and failed commands cannot license unseen script bytes.
 	if err == nil && t.containerName == "" {
-		recordViewerReads(t.toolCtx(), input.Command, outBuf.String())
+		recordViewerReads(t.toolCtx(), input.Command, output)
 	}
 
 	if stderrStr != "" {
@@ -400,7 +409,7 @@ func (t *shellTool) promptUserGated(cmd, description string, targets []string) e
 	approver := t.approver
 	if approver == nil {
 		ttyApprover := danger.NewTTYApprover(&t.dangerousConfig)
-		ttyApprover.Ctx = t.toolCtx()
+		ttyApprover.SetContext(t.toolCtx())
 		if t.trustedClasses != nil {
 			ttyApprover.SetTrustedClasses(t.trustedClasses)
 		}
@@ -409,6 +418,8 @@ func (t *shellTool) promptUserGated(cmd, description string, targets []string) e
 		}
 		t.approver = ttyApprover
 		approver = ttyApprover
+	} else if ttyApprover, ok := approver.(*danger.TTYApprover); ok {
+		ttyApprover.SetContext(t.toolCtx())
 	}
 	t.trustedMu.Unlock()
 

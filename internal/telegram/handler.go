@@ -408,6 +408,10 @@ func (h *Handler) handleCallback(cq *CallbackQuery) {
 	outcome := callbackNotApproval
 	if a := h.GetApprover(cq.Message.Chat.ID); a != nil {
 		outcome = a.resolveCallback(cq.Data, userID)
+	} else if strings.HasPrefix(cq.Data, cbPrefixApprove) ||
+		strings.HasPrefix(cq.Data, cbPrefixDeny) ||
+		strings.HasPrefix(cq.Data, cbPrefixTrust) {
+		outcome = callbackStale
 	}
 	if outcome != callbackNotApproval {
 		// Acknowledge what actually happened: the chosen action only when

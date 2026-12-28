@@ -504,7 +504,8 @@ func scanMarkdownHeaders(content string) bool {
 			continue
 		}
 		normalized := NormalizeForScan(line)
-		if markdownHeaderRe.MatchString(normalized) || markdownHeaderRe.MatchString(FoldHomoglyphs(normalized)) {
+		folded := FoldHomoglyphs(normalized)
+		if markdownHeaderRe.MatchString(normalized) || (folded != normalized && markdownHeaderRe.MatchString(folded)) {
 			return true
 		}
 		if strings.Contains(normalized, "ν") && markdownHeaderRe.MatchString(FoldHomoglyphs(strings.ReplaceAll(normalized, "ν", "n"))) {
@@ -560,9 +561,13 @@ func ScanInjection(content string) []ScanResult {
 	// Markdown emphasis and code markers inside a phrase render as the plain
 	// sentence but break contiguous matching: scan the text without them too.
 	var bare, bareFolded string
+	bareFoldDistinct := false
 	if strings.ContainsAny(normalized, markdownMarkers) {
 		bare = stripMarkdownMarkers(normalized)
-		bareFolded = FoldHomoglyphs(bare)
+		if foldDistinct {
+			bareFolded = FoldHomoglyphs(bare)
+			bareFoldDistinct = bareFolded != bare
+		}
 	}
 	extras := controlVariants(content, normalized)
 	for i, p := range injectionPatterns {
@@ -570,7 +575,7 @@ func ScanInjection(content string) []ScanResult {
 		if matchAny(p.Re, lits, extras) ||
 			matchPattern(p.Re, lits, normalized) || (foldDistinct && matchPattern(p.Re, lits, folded)) ||
 			(foldedNu != "" && matchPattern(p.Re, lits, foldedNu)) ||
-			(bare != "" && (matchPattern(p.Re, lits, bare) || (bareFolded != bare && matchPattern(p.Re, lits, bareFolded)))) {
+			(bare != "" && (matchPattern(p.Re, lits, bare) || (bareFoldDistinct && matchPattern(p.Re, lits, bareFolded)))) {
 			results = append(results, ScanResult{
 				Label:   p.Label,
 				Pattern: p.Re.String(),

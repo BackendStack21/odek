@@ -414,36 +414,81 @@ func neutraliseWrapperLiterals(s string) string {
 	return loop.NeutraliseUntrustedLiterals(s)
 }
 
-// reWrapper captures both nonce values because Go's RE2 syntax has no
-// backreferences. Consumers compare group 1 and group 4 before accepting a
-// wrapper; mismatched delimiters are attacker text, not a trusted boundary.
-// Group 2 is the source attribute and group 3 is the body.
-var reWrapper = regexp.MustCompile(`(?s)<untrusted_content_([0-9a-f]+) source="([^"]*)">\n?(.*?)\n?</untrusted_content_([0-9a-f]+)>`)
+var (
+	reWrapper      = regexp.MustCompile(`(?s)<untrusted_content_([0-9a-f]+) source="([^"]*)">\n?(.*?)\n?</untrusted_content_([0-9a-f]+)>`)
+	reWrapperOpen  = regexp.MustCompile(`<untrusted_content_([0-9a-f]+) source="([^"]*)">`)
+	reWrapperClose = regexp.MustCompile(`</untrusted_content_([0-9a-f]+)>`)
+)
+
+type untrustedEnvelope struct {
+	source string
+	body   string
+}
+
+// scanUntrustedEnvelopes finds every validly nonce-matched
+// <untrusted_content_<nonce> source="...">...</untrusted_content_<nonce>>
+// envelope in s in linear time. Indexing closers by nonce ensures an unclosed
+// fake opener (e.g. <untrusted_content_0 source="x">) cannot swallow a
+// subsequent real wrapper.
+func scanUntrustedEnvelopes(s string) []untrustedEnvelope {
+	openIdx := reWrapperOpen.FindAllStringSubmatchIndex(s, -1)
+	if len(openIdx) == 0 {
+		return nil
+	}
+	closeIdx := reWrapperClose.FindAllStringSubmatchIndex(s, -1)
+	if len(closeIdx) == 0 {
+		return nil
+	}
+	closers := make(map[string][][2]int, len(closeIdx))
+	for _, m := range closeIdx {
+		nonce := s[m[2]:m[3]]
+		closers[nonce] = append(closers[nonce], [2]int{m[0], m[1]})
+	}
+	var out []untrustedEnvelope
+	cursor := 0
+	for _, m := range openIdx {
+		if m[0] < cursor {
+			continue
+		}
+		nonce := s[m[2]:m[3]]
+		list := closers[nonce]
+		for len(list) > 0 && list[0][0] < m[1] {
+			list = list[1:]
+		}
+		closers[nonce] = list
+		if len(list) == 0 {
+			continue // unclosed fake opener — skip without consuming later wrappers
+		}
+		cl := list[0]
+		closers[nonce] = list[1:]
+		body := s[m[1]:cl[0]]
+		body = strings.TrimPrefix(body, "\n")
+		body = strings.TrimSuffix(body, "\n")
+		out = append(out, untrustedEnvelope{source: s[m[4]:m[5]], body: body})
+		cursor = cl[1]
+	}
+	return out
+}
 
 // unwrapUntrusted returns the body of an <untrusted_content_*> wrapper,
 // or the input unchanged if no wrapper is present. Intended for tests
 // that want to assert on the wrapped body without being broken by the
 // source attribute or nonce suffix.
 func unwrapUntrusted(s string) string {
-	m := reWrapper.FindStringSubmatch(s)
-	if len(m) < 5 || m[1] != m[4] {
+	envs := scanUntrustedEnvelopes(s)
+	if len(envs) == 0 {
 		return s
 	}
-	body := m[3]
-	body = strings.TrimPrefix(body, "\n")
-	body = strings.TrimSuffix(body, "\n")
-	return body
+	return envs[0].body
 }
 
-// extractUntrustedAll extracts every <untrusted_content_*> wrapper from s in a
-// single regex pass, returning the trimmed bodies and the desanitised source
-// attributes separately. A single tool message may concatenate several blobs
-// (e.g. a multi-fetch tool), and the audit divergence check must inspect all of
-// them — using only the first match would let an injection arriving in a later
-// blob escape detection.
+// extractUntrustedAll extracts every <untrusted_content_*> wrapper from s,
+// returning the trimmed bodies and the desanitised source attributes
+// separately. A single tool message may concatenate several blobs (e.g. a
+// multi-fetch tool), and the audit divergence check must inspect all of them.
 func extractUntrustedAll(s string) (bodies, sources []string) {
-	matches := reWrapper.FindAllStringSubmatch(s, -1)
-	if len(matches) == 0 {
+	envs := scanUntrustedEnvelopes(s)
+	if len(envs) == 0 {
 		return nil, nil
 	}
 	// Exact inverse of wrapperSourceReplacer (see sanitizeWrapperSource):
@@ -451,17 +496,11 @@ func extractUntrustedAll(s string) (bodies, sources []string) {
 	// apostrophes in the original source are never touched, so sources
 	// round-trip byte-for-byte.
 	rep := strings.NewReplacer("″", `"`, "‹", "<", "›", ">")
-	bodies = make([]string, 0, len(matches))
-	sources = make([]string, 0, len(matches))
-	for _, m := range matches {
-		if len(m) < 5 || m[1] != m[4] {
-			continue
-		}
-		body := strings.TrimPrefix(m[3], "\n")
-		body = strings.TrimSuffix(body, "\n")
-		bodies = append(bodies, body)
-
-		src := rep.Replace(m[2])
+	bodies = make([]string, 0, len(envs))
+	sources = make([]string, 0, len(envs))
+	for _, e := range envs {
+		bodies = append(bodies, e.body)
+		src := rep.Replace(e.source)
 		// Skip empty sources. An empty source would match every resource as a
 		// prefix in the audit divergence check (strings.HasPrefix(r, "")), which
 		// would blind the reused-resource injection heuristic for the whole turn.

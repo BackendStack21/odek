@@ -369,14 +369,50 @@ func findExecReadersNarrow(inner []string) bool {
 	return seen
 }
 
+// isFindLeadingShortFlags reports whether tok is a short flag cluster made
+// solely of POSIX/BSD leading find flags (-H/-L/-P/-E/-X/-d/-s/-x).
+func isFindLeadingShortFlags(tok string) bool {
+	if len(tok) < 2 || tok[0] != '-' || tok[1] == '-' {
+		return false
+	}
+	for i := 1; i < len(tok); i++ {
+		switch tok[i] {
+		case 'H', 'L', 'P', 'E', 'X', 'd', 's', 'x':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // findStartPoints returns the start points of a find invocation, skipping its
-// leading -H/-L/-P/-D/-O options.
+// leading POSIX/GNU/BSD options (-H/-L/-P/-D/-O/-E/-X/-d/-s/-x and -f <path>).
 func findStartPoints(inner []string) []string {
 	var roots []string
 	for i := 1; i < len(inner); i++ {
 		a := inner[i]
-		if len(roots) == 0 && (a == "-H" || a == "-L" || a == "-P" || strings.HasPrefix(a, "-D") || strings.HasPrefix(a, "-O")) {
+		// BSD find allows multiple -f <path> options before the expression.
+		if a == "-f" && i+1 < len(inner) {
+			i++
+			roots = append(roots, inner[i])
 			continue
+		}
+		if strings.HasPrefix(a, "-f") && len(a) > 2 {
+			roots = append(roots, a[2:])
+			continue
+		}
+		if len(roots) == 0 {
+			switch {
+			case isFindLeadingShortFlags(a) || strings.HasPrefix(a, "-O"):
+				continue
+			case a == "-D":
+				if i+1 < len(inner) {
+					i++
+				}
+				continue
+			case strings.HasPrefix(a, "-D"):
+				continue
+			}
 		}
 		if strings.HasPrefix(a, "-") || a == "(" || a == "!" {
 			break
@@ -389,9 +425,128 @@ func findStartPoints(inner []string) []string {
 	return roots
 }
 
+var pipeListProducers = map[string]bool{
+	"rg": true, "grep": true, "egrep": true, "fgrep": true,
+	"fd": true, "fdfind": true, "ag": true, "ack": true,
+	"ls": true, "tree": true,
+}
+
+// pipeProducerValueFlags are flags across rg/grep/fd/ag/ack/ls/tree that
+// consume the immediately following token as an option argument rather than a
+// path root.
+var pipeProducerValueFlags = map[string]bool{
+	"-g": true, "--glob": true, "--iglob": true,
+	"-t": true, "--type": true, "-T": true, "--type-not": true, "--type-add": true,
+	"-e": true, "--regexp": true, "-f": true, "--file": true,
+	"-E": true, "--extension": true, "--exclude": true, "--include": true, "--exclude-dir": true,
+	"-d": true, "--max-depth": true, "--min-depth": true, "--maxdepth": true,
+	"-L": true, "-I": true, "-P": true, "--filelimit": true,
+	"-m": true, "--max-count": true, "-A": true, "-B": true, "-C": true,
+	"--color": true, "--colour": true, "--sort": true, "--sortr": true,
+	"--ignore-file": true, "--path-separator": true, "--encoding": true,
+	"--changed-within": true, "--changed-before": true, "--size": true, "--owner": true,
+}
+
+func isAnyRedirectOp(tok string) bool {
+	if isRedirectToken(tok) {
+		return true
+	}
+	switch tok {
+	case "<", "<<", "<<<", "<>", "<&":
+		return true
+	}
+	// Handle fd-prefixed operators like "2>", "2>>", "1>&2".
+	i := 0
+	for i < len(tok) && tok[i] >= '0' && tok[i] <= '9' {
+		i++
+	}
+	return i > 0 && i < len(tok) && (tok[i] == '>' || tok[i] == '<')
+}
+
+// pipeProducerRoots extracts directory/file operands from a file-listing
+// upstream command, ignoring redirects, flag values, and positional search
+// patterns so a secret cwd properly falls back to ".".
+func pipeProducerRoots(uname string, args []string) []string {
+	var pos []string
+	var explicitRoots []string
+	afterDashDash := false
+	isSearch := uname == "rg" || uname == "grep" || uname == "egrep" || uname == "fgrep" || uname == "ag" || uname == "ack"
+	isFD := uname == "fd" || uname == "fdfind"
+	explicitPattern := false
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if tok == "" {
+			continue
+		}
+		// Skip bare fd prefix before redirect (e.g. "2" ">" "/dev/null").
+		if !afterDashDash && isAllDigits(tok) && i+1 < len(args) && isAnyRedirectOp(args[i+1]) {
+			continue
+		}
+		if !afterDashDash && isAnyRedirectOp(tok) {
+			// Skip attached targets (e.g. "2>/dev/null") as-is; skip the next
+			// token when the operator is standalone (e.g. "2>" "/dev/null").
+			if isRedirectToken(tok) || tok == "<" || tok == "<<" || tok == "<<<" || tok == "<>" || strings.HasSuffix(tok, ">") || strings.HasSuffix(tok, "<") {
+				i++
+			}
+			continue
+		}
+		if !afterDashDash && tok == "--" {
+			afterDashDash = true
+			continue
+		}
+		if !afterDashDash && strings.HasPrefix(tok, "-") && tok != "-" {
+			if isSearch {
+				if tok == "--files" || tok == "-e" || tok == "--regexp" || strings.HasPrefix(tok, "--regexp=") ||
+					tok == "-f" || tok == "--file" || strings.HasPrefix(tok, "--file=") ||
+					(isShortFlagToken(tok) && strings.ContainsAny(tok[1:], "ef")) {
+					explicitPattern = true
+				}
+			}
+			if isFD {
+				if tok == "--search-path" && i+1 < len(args) {
+					i++
+					explicitRoots = append(explicitRoots, args[i])
+					continue
+				}
+				if p, ok := strings.CutPrefix(tok, "--search-path="); ok && p != "" {
+					explicitRoots = append(explicitRoots, p)
+					continue
+				}
+			}
+			if pipeProducerValueFlags[tok] {
+				i++
+			}
+			continue
+		}
+		pos = append(pos, tok)
+	}
+	var roots []string
+	roots = append(roots, explicitRoots...)
+	switch {
+	case isSearch:
+		if !explicitPattern && len(pos) > 0 {
+			pos = pos[1:]
+		}
+		roots = append(roots, pos...)
+	case isFD:
+		// fd [flags] [pattern [path...]] — a single positional argument is the
+		// search pattern (searching "."), not a path root.
+		if len(pos) > 1 {
+			roots = append(roots, pos[1:]...)
+		}
+	default:
+		roots = append(roots, pos...)
+	}
+	if len(roots) == 0 {
+		return []string{"."}
+	}
+	return roots
+}
+
 // pipeFedReadsSecretTree reports whether an argv composer stage feeds the
-// file names a `find` over a secret tree printed to a program that reads
-// their content: `find ~ -type f | xargs cat` reads like `find ~ -exec cat`.
+// file names a `find` or file-listing command over a secret tree printed to a
+// program that reads their content: `find ~ -type f | xargs cat` or
+// `rg --files ~ | xargs cat`.
 func pipeFedReadsSecretTree(upstream [][]string, stage []string, cwd string) bool {
 	composed, ok := argvComposerInnerCommand(stage)
 	if !ok || len(composed) == 0 {
@@ -408,10 +563,22 @@ func pipeFedReadsSecretTree(upstream [][]string, stage []string, cwd string) boo
 	narrow := (recursiveSearchTools[rname] || recursiveGrepTools[rname]) && !searchBroadContent(rname, reader[1:])
 	for _, up := range upstream {
 		u, _ := unwrapWrappers(up)
-		if len(u) == 0 || commandName(u[0]) != "find" {
+		if len(u) == 0 {
 			continue
 		}
-		for _, root := range findStartPoints(u) {
+		uname := commandName(u[0])
+		if uname == "find" {
+			for _, root := range findStartPoints(u) {
+				if secretRootOperand(root, cwd, narrow) {
+					return true
+				}
+			}
+			continue
+		}
+		if !pipeListProducers[uname] {
+			continue
+		}
+		for _, root := range pipeProducerRoots(uname, u[1:]) {
 			if secretRootOperand(root, cwd, narrow) {
 				return true
 			}

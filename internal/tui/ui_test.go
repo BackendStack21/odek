@@ -17,7 +17,6 @@ type fake struct {
 	t       *testing.T
 	mu      sync.Mutex
 	posted  []any
-	wait    sync.WaitGroup
 	clock   time.Time
 	drawing bool
 

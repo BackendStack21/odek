@@ -143,6 +143,12 @@ func shutdownAllBGRuntimes() {
 		wakeControllers.Delete(k)
 		return true
 	})
+	bgWatchers.Range(func(k, v any) bool {
+		if ch, ok := v.(chan struct{}); ok && bgWatchers.CompareAndDelete(k, v) {
+			close(ch)
+		}
+		return true
+	})
 	bgChatRuntimes.Range(func(_, v any) bool {
 		v.(*bgRuntime).Shutdown()
 		return true
@@ -152,12 +158,18 @@ func shutdownAllBGRuntimes() {
 // dropBGRuntimeForChat kills the chat's running jobs and forgets the runtime
 // (used by /new: the fresh session must not see the old session's jobs).
 func dropBGRuntimeForChat(chatID int64) {
+	// Stop wake controller and watcher BEFORE killing jobs so their exits
+	// never schedule a wake or emit raw notices for a reset chat.
+	stopWakeControllerForChat(chatID)
+	if v, ok := bgWatchers.LoadAndDelete(chatID); ok {
+		if ch, ok := v.(chan struct{}); ok {
+			close(ch)
+		}
+	}
+	bgChatAnnouncers.Delete(chatID)
 	if cached, ok := bgChatRuntimes.LoadAndDelete(chatID); ok {
 		cached.(*bgRuntime).Shutdown()
 	}
-	bgWatchers.Delete(chatID)
-	bgChatAnnouncers.Delete(chatID)
-	stopWakeControllerForChat(chatID)
 }
 
 // ensureBGWatcher starts the single per-chat exit-pusher goroutine if none
@@ -166,16 +178,17 @@ func ensureBGWatcher(chatID int64, rt *bgRuntime, bot *telegram.Bot) {
 	if rt == nil || bot == nil {
 		return
 	}
-	if _, loaded := bgWatchers.LoadOrStore(chatID, true); loaded {
+	stopCh := make(chan struct{})
+	if _, loaded := bgWatchers.LoadOrStore(chatID, stopCh); loaded {
 		return
 	}
 	go func() {
-		defer bgWatchers.Delete(chatID)
+		defer bgWatchers.CompareAndDelete(chatID, stopCh)
 		var announced *bgExitAnnouncer
 		if a, ok := bgChatAnnouncers.Load(chatID); ok {
 			announced = a.(*bgExitAnnouncer)
 		}
-		watchBGNotices(chatID, rt, bot, wakeControllerForChat(chatID), announced)
+		watchBGNotices(chatID, rt, bot, wakeControllerForChat(chatID), announced, stopCh)
 	}()
 }
 
@@ -191,7 +204,7 @@ func wakeControllerForChat(chatID int64) *tgWakeController {
 // so the user hears about completions between messages. The agent still gets
 // the full observe-phase notice from its own drain — this watcher never
 // touches the agent's notice queue. It stops after ~30s with nothing running.
-func watchBGNotices(chatID int64, rt *bgRuntime, bot *telegram.Bot, wake *tgWakeController, announced *bgExitAnnouncer) {
+func watchBGNotices(chatID int64, rt *bgRuntime, bot *telegram.Bot, wake *tgWakeController, announced *bgExitAnnouncer, stopCh <-chan struct{}) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	// Snapshot the exit states the watcher has already inspected so a job is
@@ -200,7 +213,12 @@ func watchBGNotices(chatID int64, rt *bgRuntime, bot *telegram.Bot, wake *tgWake
 	// runtime's exit observer also claims from.
 	inspected := map[string]bool{}
 	idle := 0
-	for range ticker.C {
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+		}
 		pushed := false
 		for _, j := range rt.mgr.List(rt.session) {
 			if j.Status == bgproc.StatusRunning || inspected[j.ID] {
