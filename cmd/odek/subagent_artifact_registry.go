@@ -189,7 +189,9 @@ func evictArtifactRegistryLocked() {
 		// never outlive the ids it maps to.
 		if cur, ok := artifactRegistry.byID[front.id]; ok && cur.seq == front.seq {
 			delete(artifactRegistry.byOrig, cur.key)
-			if artifactRegistry.occ[cur.occBase] > 0 {
+			if artifactRegistry.occ[cur.occBase] <= 1 {
+				delete(artifactRegistry.occ, cur.occBase)
+			} else {
 				artifactRegistry.occ[cur.occBase]--
 			}
 			delete(artifactRegistry.byID, front.id)

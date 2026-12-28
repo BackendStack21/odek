@@ -389,7 +389,16 @@ func (t *delegateTasksTool) Call(args string) (string, error) {
 				emitFn(ev)
 			}
 		}
-		t.acquireSem(sem, waitEmit, i)
+		if !t.acquireSem(t.toolCtx(), sem, waitEmit, i) {
+			t.emitSubagentEvent(events.Event{Type: "subagent_failed", TaskID: taskID, Data: map[string]any{"error_class": "cancelled", "duration_seconds": time.Since(queuedAt).Seconds()}})
+			if t.OnSubagentDone != nil {
+				t.OnSubagentDone(i, taskID, "cancelled")
+			}
+			mu.Lock()
+			results[i] = `{"status":"cancelled","error":"parent context cancelled while waiting for sub-agent concurrency slot","summary":"","files_changed":null,"iterations":0,"tokens_used":0}`
+			mu.Unlock()
+			continue
+		}
 		t.emitSubagentEvent(events.Event{Type: "subagent_slot_acquired", TaskID: taskID, Data: map[string]any{"waited_ms": time.Since(queuedAt).Milliseconds()}})
 		run := t.runTaskFn
 		model := selectedModels[i]
@@ -399,6 +408,9 @@ func (t *delegateTasksTool) Call(args string) (string, error) {
 			defer func() { <-sem }()
 			defer func() {
 				if p := recover(); p != nil {
+					if t.OnSubagentDone != nil {
+						t.OnSubagentDone(i, taskID, "error")
+					}
 					mu.Lock()
 					results[i] = fmt.Sprintf(`{"status":"error","error":%q}`, fmt.Sprintf("sub-agent worker panicked: %v", p))
 					mu.Unlock()
@@ -499,6 +511,9 @@ func (t *delegateTasksTool) runTaskWithModel(taskIdx int, taskID, goal, taskCont
 	defer func() {
 		if !terminalEmitted {
 			t.emitSubagentEvent(events.Event{Type: "subagent_failed", TaskID: taskID, Data: map[string]any{"error_class": setupClass, "duration_seconds": time.Since(taskStart).Seconds()}})
+			if t.OnSubagentDone != nil {
+				t.OnSubagentDone(taskIdx, taskID, "error")
+			}
 		}
 	}()
 	// Parent-side fail-closed validation: an unknown profile name must
@@ -742,7 +757,7 @@ func (t *delegateTasksTool) runTaskWithModel(taskIdx int, taskID, goal, taskCont
 		completed.Data["exit_status"] = events.ErrorClass(ctx.Err())
 	}
 	completed.Data["duration_seconds"] = time.Since(taskStart).Seconds()
-	completed.Data["stderr_bytes"] = stderrBuf.n
+	completed.Data["stderr_bytes"] = stderrBuf.Bytes()
 	if cmd.ProcessState != nil {
 		completed.Data["exit_code"] = cmd.ProcessState.ExitCode()
 	}
@@ -1273,30 +1288,36 @@ var subagentWaitEventThreshold = 5 * time.Second
 
 const subagentConcurrencyWaitEvent = "subagent_concurrency_wait"
 
-// acquireSem blocks until a limiter slot is free, emitting a
-// subagent_concurrency_wait runtime event when a task visibly queues.
-func (t *delegateTasksTool) acquireSem(sem chan struct{}, emit func(events.Event), taskIdx int) {
+// acquireSem blocks until a limiter slot is free or ctx is cancelled, emitting
+// a subagent_concurrency_wait runtime event when a task visibly queues.
+func (t *delegateTasksTool) acquireSem(ctx context.Context, sem chan struct{}, emit func(events.Event), taskIdx int) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	if emit == nil {
-		sem <- struct{}{}
-		return
+		select {
+		case sem <- struct{}{}:
+			return true
+		case <-ctx.Done():
+			return false
+		}
 	}
 	start := time.Now()
 	timer := time.NewTimer(subagentWaitEventThreshold)
 	defer timer.Stop()
-	warned := false
+	timerCh := timer.C
 	for {
 		select {
 		case sem <- struct{}{}:
-			return
-		case <-timer.C:
-			if !warned && time.Since(start) >= subagentWaitEventThreshold {
-				warned = true
-				emit(events.Event{
-					Type: subagentConcurrencyWaitEvent,
-					Data: map[string]any{"task_index": taskIdx, "waited_ms": time.Since(start).Milliseconds()},
-				})
-			}
-			timer.Reset(subagentWaitEventThreshold)
+			return true
+		case <-ctx.Done():
+			return false
+		case <-timerCh:
+			emit(events.Event{
+				Type: subagentConcurrencyWaitEvent,
+				Data: map[string]any{"task_index": taskIdx, "waited_ms": time.Since(start).Milliseconds()},
+			})
+			timerCh = nil
 		}
 	}
 }
