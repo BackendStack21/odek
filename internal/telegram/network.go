@@ -221,7 +221,7 @@ func (ft *FallbackTransport) TestEndpoints() map[string]string {
 			continue
 		}
 		testURL := u.JoinPath("getMe").String()
-		resp, err := ft.httpClient().Get(testURL)
+		resp, err := ft.direct().Get(testURL)
 		if err != nil {
 			results[base] = fmt.Sprintf("error: %v", err)
 			continue

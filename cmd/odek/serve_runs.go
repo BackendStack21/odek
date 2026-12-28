@@ -73,7 +73,10 @@ func (r *eventsRing) add(ev events.Event) {
 	defer r.mu.Unlock()
 	r.events = append(r.events, ev)
 	if len(r.events) > serveEventsCap {
-		r.events = r.events[len(r.events)-serveEventsCap:]
+		drop := len(r.events) - serveEventsCap
+		copy(r.events, r.events[drop:])
+		clear(r.events[serveEventsCap:])
+		r.events = r.events[:serveEventsCap]
 	}
 }
 
@@ -376,7 +379,7 @@ func (c *wsConnInfo) kick() {
 	conn := c.conn
 	c.mu.Unlock()
 	if conn != nil {
-		conn.Close()
+		forceCloseWS(conn)
 	}
 }
 

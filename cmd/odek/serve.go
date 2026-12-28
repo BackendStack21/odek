@@ -953,7 +953,7 @@ func serveOnListener(listener net.Listener, mux *http.ServeMux) error {
 	// they are long-lived and never become "idle". Without this step, the
 	// process would exit while sandbox containers are still running.
 	wsConns.Range(func(key, _ any) bool {
-		key.(*golangws.Conn).Close()
+		forceCloseWS(key.(*golangws.Conn))
 		return true
 	})
 
@@ -1767,11 +1767,14 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 	})
 	agent, bgRT, sandboxCleanup, mcpCleanup, guardCleanup, injectionGuard, approver, err := newServeAgent(resolved, system, connInfo.ID, func(v any) error {
 		if m, ok := v.(map[string]any); ok {
-			wsSend(m)
-			return nil
+			if m["type"] == "session" {
+				if sid, _ := m["session_id"].(string); sid != "" {
+					connInfo.setLive(sid, true)
+				}
+			}
+			return writeWSJSONErr(conn, m)
 		}
-		writeWSJSON(conn, v)
-		return nil
+		return writeWSJSONErr(conn, v)
 	}, &deltas, true, connInfo.currentSessionID)
 	if err != nil {
 		writeWSError(conn, fmt.Sprintf("agent: %v", err))
@@ -2162,6 +2165,13 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 			}
 		}
 
+		// Validate thinking before mutating conv.sess so a rejected prompt
+		// cannot detach/switch the connection's active session.
+		if _, _, err := resolveServeThinking(msg.Thinking); err != nil {
+			writeWSJSON(conn, map[string]any{"type": "error", "message": err.Error()})
+			continue
+		}
+
 		// A prompt without a session_id starts a new conversation, even on a
 		// connection that already ran turns for another session.
 		if msg.SessionID == "" && conv.sess != nil {
@@ -2185,12 +2195,7 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 		// The model and thinking switches take effect only once handlePrompt
 		// has accepted the prompt (size, limits, session, execution lock and
 		// recovery checks passed), so a rejected prompt cannot change the
-		// connection's model for later prompts. Thinking is validated now so
-		// a bad value is still reported before any work starts.
-		if _, _, err := resolveServeThinking(msg.Thinking); err != nil {
-			writeWSJSON(conn, map[string]any{"type": "error", "message": err.Error()})
-			continue
-		}
+		// connection's model for later prompts.
 		acceptSwitch := func() {
 			if msg.Model != "" && msg.Model != currentModel {
 				currentModel = msg.Model
@@ -2997,8 +3002,6 @@ func handlePrompt(
 	cacheCreate := agent.TotalCacheCreationTokens()
 	cacheRead := agent.TotalCacheReadTokens()
 	cached := agent.TotalCachedTokens()
-	atomic.AddInt64(&serveStats.PromptsCompleted, 1)
-	promptCompleted = true
 
 	// Save session — persist buffer and update the vector index.
 	// The message history was already persisted per-turn by the persist
@@ -3016,6 +3019,8 @@ func handlePrompt(
 			return sess
 		}
 	}
+	atomic.AddInt64(&serveStats.PromptsCompleted, 1)
+	promptCompleted = true
 
 	// done is sent only AFTER the final save: clients refresh their session
 	// list the moment they see done, and a save-after-send race would hand
@@ -3068,21 +3073,6 @@ func turnAnswer(msgs []session.Message) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// ── WebSocket Stream Writer ─────────────────────────────────────────────
-
-type wsStreamWriter struct {
-	conn *golangws.Conn
-}
-
-func (w *wsStreamWriter) Write(p []byte) (int, error) {
-	text := strings.TrimSpace(string(p))
-	if text == "" {
-		return len(p), nil
-	}
-	writeWSJSON(w.conn, map[string]any{"type": "token", "content": text})
-	return len(p), nil
 }
 
 // ── WS Helpers ─────────────────────────────────────────────────────────
@@ -3485,6 +3475,7 @@ type wsQueued struct {
 	delta   string // "token_delta" / "thinking_delta", empty otherwise
 	content string
 	done    chan struct{}
+	err     error
 }
 
 type connWriteState struct {
@@ -3547,22 +3538,43 @@ func sweepConnWriters() {
 	})
 }
 
+// forceCloseWS expires both read and write deadlines before closing conn so
+// a parked Message.Send holding x/net/websocket's internal wio mutex unblocks
+// immediately instead of deadlocking inside WriteClose.
+func forceCloseWS(conn *golangws.Conn) {
+	if conn == nil {
+		return
+	}
+	_ = conn.SetDeadline(time.Now())
+	go func() { _ = conn.Close() }()
+}
+
 func writeWSJSON(conn *golangws.Conn, data any) {
+	_ = writeWSJSONErr(conn, data)
+}
+
+func writeWSJSONErr(conn *golangws.Conn, data any) error {
 	f := &wsQueued{}
 	if typ, content, ok := wsDeltaFrame(data); ok {
 		f.delta, f.content = typ, content
 	} else {
 		payload, err := json.Marshal(data)
 		if err != nil {
-			return
+			return err
 		}
 		f.payload = string(payload)
 		f.done = make(chan struct{})
 	}
 	w := connWriter(conn)
 	timeout := time.Duration(wsWriteTimeout.Load())
-	if !w.enqueue(conn, f, timeout) || f.done == nil {
-		return
+	if !w.enqueue(conn, f, timeout) {
+		if f.done != nil {
+			return fmt.Errorf("websocket write failed: connection closed or stalled")
+		}
+		return nil
+	}
+	if f.done == nil {
+		return nil
 	}
 	// Non-delta frames keep the synchronous contract: return once written,
 	// or abandon the write after the timeout.
@@ -3570,8 +3582,10 @@ func writeWSJSON(conn *golangws.Conn, data any) {
 	defer timer.Stop()
 	select {
 	case <-f.done:
+		return f.err
 	case <-timer.C:
 		w.timeout(conn)
+		return fmt.Errorf("websocket write timed out after %s", timeout)
 	}
 }
 
@@ -3664,7 +3678,7 @@ func (w *connWriteState) timeout(conn *golangws.Conn) {
 
 func (w *connWriteState) stuckLocked(conn *golangws.Conn) {
 	if w.markDeadLocked() {
-		go func() { _ = conn.Close() }()
+		forceCloseWS(conn)
 	}
 }
 
@@ -3677,6 +3691,7 @@ func (w *connWriteState) markDeadLocked() bool {
 	w.dead = true
 	for _, q := range w.queue {
 		if q.done != nil {
+			q.err = fmt.Errorf("websocket connection closed")
 			close(q.done)
 		}
 	}
@@ -3715,12 +3730,23 @@ func (w *connWriteState) run(conn *golangws.Conn) {
 		}
 		w.mu.Unlock()
 
-		_ = golangws.Message.Send(conn, payload)
+		timeout := time.Duration(wsWriteTimeout.Load())
+		if timeout > 0 {
+			_ = conn.SetWriteDeadline(time.Now().Add(timeout))
+		}
+		sendErr := golangws.Message.Send(conn, payload)
+		if timeout > 0 {
+			_ = conn.SetWriteDeadline(time.Time{})
+		}
 
 		w.mu.Lock()
 		w.sendingSince = time.Time{}
+		if sendErr != nil {
+			w.stuckLocked(conn)
+		}
 		w.mu.Unlock()
 		if f.done != nil {
+			f.err = sendErr
 			close(f.done)
 		}
 	}
