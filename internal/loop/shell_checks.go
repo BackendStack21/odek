@@ -3,6 +3,7 @@ package loop
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -43,7 +44,7 @@ type shellCheck struct {
 const scriptNames = "test tests check build lint typecheck type-check vet"
 
 var (
-	goFlags = flags{"-v": "", "-race": "", "-short": "", "-failfast": "", "-json": "", "-cover": "", "-trimpath": "", "-shuffle=on": "",
+	goFlags = flags{"-v": "", "-race": "", "-short": "", "-failfast": "", "-cover": "", "-trimpath": "", "-shuffle=on": "",
 		"-count=1": "", "-timeout": "=", "-tags": "=", "-p": "=", "-parallel": "="}
 	cargoFlags = flags{"--all": "", "--workspace": "", "--all-targets": "", "--all-features": "", "--release": "", "--locked": "", "--offline": "",
 		"-q": "", "--quiet": "", "-v": "", "--verbose": "", "-p": "=", "--features": "="}
@@ -57,7 +58,7 @@ var (
 		"pnpm":          {verbs: "test lint build typecheck", flags: nodeFlags},
 		"yarn":          {verbs: "test lint build typecheck", flags: nodeFlags},
 		"bun":           {verbs: "test", flags: nodeFlags},
-		"make":          {verbs: scriptNames, flags: flags{"-s": "", "--silent": "", "-j": "", "-C": "="}, targets: true},
+		"make":          {verbs: scriptNames, flags: flags{"-j": ""}, targets: true}, // see madeNothing
 		"pytest":        {flags: pytestFlags, args: true},
 		"golangci-lint": {verbs: "run", flags: flags{"--timeout": "=", "-v": ""}, args: true},
 	}
@@ -96,12 +97,14 @@ func shellEffectOf(args string) shellEffect {
 		return shellChanges
 	}
 	// The exit status is that of the last list. It speaks for the checks in
-	// that list if they are joined by && only.
-	found, checked, hidden := false, false, false
+	// that list if they are joined by && only. A check in a list before it may
+	// have failed.
+	found, checked, hidden, lost := false, false, false, false
 	for i, c := range commands {
 		switch {
 		case isShellCheck(c.words):
 			found, checked = true, true
+			lost = lost || c.quiet && slices.Contains(c.words, "make")
 		case !isShellReader(c.words):
 			return shellChanges
 		}
@@ -109,6 +112,7 @@ func shellEffectOf(args string) shellEffect {
 		case "&&", "":
 		case ";":
 			if i < len(commands)-1 {
+				lost = lost || checked
 				checked, hidden = false, false
 			}
 		default:
@@ -118,10 +122,17 @@ func shellEffectOf(args string) shellEffect {
 	switch {
 	case !found:
 		return shellReads
-	case checked && !hidden:
+	case checked && !hidden && !lost:
 		return shellVerifies
 	}
 	return shellHidesResult
+}
+
+// madeNothing reports whether make says that there was nothing to do, as it
+// does if a directory has the name of a target. What it says depends on the
+// language, but it only speaks at all if it has run nothing, or failed.
+func madeNothing(args, output string) bool {
+	return strings.Contains(args, "make") && (strings.HasPrefix(output, "make: ") || strings.Contains(output, "\nmake: "))
 }
 
 func isShellReader(words []string) bool {
@@ -218,6 +229,7 @@ func isShellCheck(words []string) bool {
 type plainCommand struct {
 	words []string
 	end   string
+	quiet bool // some of its output goes to /dev/null
 }
 
 // splitPlainCommands splits a command line that every shell reads in the
@@ -236,6 +248,7 @@ func splitPlainCommands(s string) ([]plainCommand, bool) {
 			inWord = false
 		}
 	}
+	quiet := false
 	dangling := false // an operator waits for the next command
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -275,6 +288,7 @@ func splitPlainCommands(s string) ([]plainCommand, bool) {
 			if target == "" || rest != "" && !strings.ContainsRune(" \t\n;|&", rune(rest[0])) {
 				return nil, false
 			}
+			quiet = quiet || target == "/dev/null"
 			i = len(s) - len(rest) - 1
 		case c == '\n' || c == ';' || c == '&' || c == '|':
 			endWord()
@@ -295,8 +309,8 @@ func splitPlainCommands(s string) ([]plainCommand, bool) {
 			if op == "\n" {
 				op = ";"
 			}
-			commands = append(commands, plainCommand{words, op})
-			words = nil
+			commands = append(commands, plainCommand{words, op, quiet})
+			words, quiet = nil, false
 			dangling = op == "&&" || op == "||" || op == "|"
 		case c == '#' && !inWord, strings.IndexByte("\\$`(){}<!", c) >= 0, c < ' ', c > '~':
 			return nil, false
@@ -307,7 +321,7 @@ func splitPlainCommands(s string) ([]plainCommand, bool) {
 	}
 	endWord()
 	if len(words) > 0 {
-		commands = append(commands, plainCommand{words, ""})
+		commands = append(commands, plainCommand{words, "", quiet})
 	} else if dangling {
 		return nil, false
 	}

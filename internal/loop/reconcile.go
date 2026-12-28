@@ -153,6 +153,9 @@ func (e *Engine) recordReadCheck(name, args, output string, errored bool) {
 	if errored && strings.HasPrefix(output, "error: operation denied") {
 		return // it was refused, so nothing ran
 	}
+	if (name == "shell" || name == "terminal") && madeNothing(args, output) && shellEffectOf(args) == shellVerifies {
+		return // it neither checked nor changed anything
+	}
 	e.recordVerificationEffects(name, args, errored)
 }
 

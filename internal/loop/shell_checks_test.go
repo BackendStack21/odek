@@ -29,15 +29,15 @@ func TestShellEffectOf(t *testing.T) {
 		},
 		shellVerifies: {
 			"go test ./...", "go vet ./... && go test -race -count=1 ./... 2>&1", "cd web && npm test", "cd web\nnpm run build",
-			"go build -o /dev/null ./cmd/odek", "CGO_ENABLED=0 go build ./...", "make -j4 lint test", "make -C sub test",
-			"go vet ./...; go test ./...", "go test ./... > /dev/null 2>&1", "go test ./... && git status", "go test ./...;",
+			"go build -o /dev/null ./cmd/odek", "CGO_ENABLED=0 go build ./...", "make -j4 lint test", "cd sub && make test 2>&1",
+			"cat a | head; go test ./...", "go test ./... > /dev/null 2>&1", "go test ./... && git status", "go test ./...;",
 			"go vet ./... &&\n\n  go test ./...\n", "timeout 60 go test ./...", "go test -timeout 5m -tags=x ./...",
 			"pytest -q -n auto tests", "python3 -m pytest", "cargo test --all", "'go' \"test\" ./...", "golangci-lint run ./...", "pnpm lint",
 		},
 		shellHidesResult: {
 			"go test ./... | tail -20", "go test ./... 2>&1 | grep FAIL", "go test ./... || true", "go test ./... &",
 			"go test ./...; echo done", "go vet ./... | tail && go test ./...", "go test ./... ||\ngo vet ./...", "cd / ||\nnpm test",
-			"go vet ./...; echo ';' go test ./...",
+			"go vet ./...; echo ';' go test ./...", "go vet ./...; go test ./...", "go test ./...\nls\ngo vet ./...", "make test >/dev/null", "make test 2>/dev/null && go vet",
 		},
 		shellChanges: {
 			"rm a.go", "go test ./... && rm a.go", "sed -i s/a/b/ a.go", "sed -n 'w b' a.go", "echo a > b", "go test ./... > a.go", "npm install",
@@ -46,7 +46,7 @@ func TestShellEffectOf(t *testing.T) {
 			"go test ./... -update", "go test ./... -update-golden", "go test ./... -args --update=true", "go test -run Foo ./...", "go test -count=0 ./...",
 			"go test -test.list=. .", "go test -coverprofile=main.go", "go build -mod=mod ./...", "go test ./... || exit 1",
 			"npm test -- -u", "npm test --script-shell=true", "npm test --hel", "npm run typecheck --if-pres", "npm run lint -- --fix", "npm run deploy", "npm run",
-			"make", "make test deploy", "make -n test", "make -sn test", "make test SHELL=true", "make test --dry", "make test --old-file=test", "make --vers test", "make -C", "make -j4",
+			"make", "make -s test", "make -C sub test", "go vet -json ./...", "make test deploy", "make -n test", "make -sn test", "make test SHELL=true", "make test --dry", "make test --old-file=test", "make --vers test", "make -C", "make -j4",
 			"make test --ignore", "go run .", "go generate ./...", "go", "go build -o /usr/local/bin/x .", "go build -n ./...", "go test -c", "go -C sub test", "cargo clippy --fix",
 			"go test $(rm a)", "go test `rm a`", "go test $PKG", "go test <(rm a)", "(go test)", "! go test ./...", "go test \\ # | tail", "go vet a(b*", "go test #",
 			"PATH=/tmp go test", "GOFLAGS=-n go build", "CI=1", "alias go=true; go test", "alias go=true\ngo test", "export PATH=/tmp; go test",
@@ -85,7 +85,7 @@ func TestShellVerifiesIsTrue(t *testing.T) {
 			script = "#!" + sh + "\nshift\nexec \"$@\"\n"
 		}
 		if name == "go" || name == "make" || name == "npm" {
-			script = "#!" + sh + "\n: >>\"$RAN\"\nexit \"$CHECKS\"\n"
+			script = "#!" + sh + "\n: >>\"$RAN\"\ncase \" $FAIL \" in *\" $1 \"*) : >\"$RAN.failed\"; exit 1 ;; esac\n"
 		}
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
@@ -116,21 +116,23 @@ func TestShellVerifiesIsTrue(t *testing.T) {
 			continue
 		}
 		verified++
-		for i := range 2 * len(shells) {
-			sh, checks := shells[i/2], strconv.Itoa(i%2)
+		// All checks pass, all fail, or some of them do.
+		fails := []string{"", "test vet run lint", "test", "vet run"}
+		for i := range len(fails) * len(shells) {
+			sh, fail := shells[i/len(fails)], fails[i%len(fails)]
 			ran := filepath.Join(work, "ran")
-			_ = os.Remove(ran)
+			_, _ = os.Remove(ran), os.Remove(ran+".failed")
 			ctx, cancel := context.WithTimeout(context.Background(), 5e9)
 			cmd := exec.CommandContext(ctx, sh, "-c", command)
 			cmd.Dir = work
-			cmd.Env = []string{"PATH=" + bin, "RAN=" + ran, "CHECKS=" + checks}
+			cmd.Env = []string{"PATH=" + bin, "RAN=" + ran, "FAIL=" + fail}
 			err := cmd.Run()
 			cancel()
 			if err != nil {
 				continue // it is not taken for a success
 			}
-			if checks == "1" {
-				t.Fatalf("seed %d: %q succeeds although its check fails", seed, command)
+			if _, err := os.Stat(ran + ".failed"); err == nil {
+				t.Fatalf("seed %d: %q succeeds although a check of it fails", seed, command)
 			}
 			if _, err := os.Stat(ran); err != nil {
 				t.Fatalf("seed %d: %q succeeds without a check", seed, command)
@@ -238,6 +240,23 @@ func TestAnswerSuperseded_NotAfterRefusal(t *testing.T) {
 	answer, _, err := e.RunWithMessages(context.Background(), []session.Message{{Role: "user", Content: "edit a.go"}})
 	if err != nil || answer != "first" || len(*got) != 0 {
 		t.Errorf("answer %q, error %v, events %v", answer, err, eventTypes(*got))
+	}
+}
+
+// make succeeds without a run if there is a directory with the name of the
+// target. That is not a check.
+func TestAnswerSuperseded_MakeDidNothing(t *testing.T) {
+	for output, nudged := range map[string]bool{
+		"$ make test\nok  	example\n":                                 false,
+		"$ make test\nmake: 'test' is up to date.\n":                  true,
+		"$ make test\nmake: Für das Ziel „test“ ist nichts zu tun.\n": true,
+		"make: Nothing to be done for 'test'.":                        true,
+	} {
+		e := &Engine{pendingVerification: map[string]bool{"a.go": true}}
+		e.recordReadCheck("shell", shellArgs("make test"), output, false)
+		if got := !e.sawReadAfterMutation; got != nudged {
+			t.Errorf("after %q the change is unverified: %v, want %v", output, got, nudged)
+		}
 	}
 }
 
