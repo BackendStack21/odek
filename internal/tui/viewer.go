@@ -66,6 +66,7 @@ func (r *viewer) draw(u *UI, v ktui.View) {
 		r.find.Draw(line.Sub(x, 0, line.W-x-10, 1), r.typing)
 	}
 	v.CutTop(1)
+	u.addRegion(region{x0: 1, hitX0: 1, y0: 2, x1: max(u.w-1, 1), y1: 2 + v.H})
 	r.drawText(u, v)
 	if r.doc.Image == nil {
 		head.PrintRight(0, th.quiet, strconv.Itoa(r.port().Percent())+"%")

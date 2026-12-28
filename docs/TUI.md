@@ -44,14 +44,17 @@ It runs the agent in its own process. There is no server, no port, no token and 
 
 | Where | Key | Does |
 |---|---|---|
-| anywhere | `ctrl+c` | stops the turn; then clears the draft; then quits |
+| anywhere | `ctrl+c` | copies selected text (when idle); otherwise stops the turn, clears the draft, then quits |
+| | `ctrl+shift+c` | copies the active text selection |
 | | `ctrl+p`, or `/` in an empty composer | lists all commands |
 | | `tab` | goes to a waiting question, or between composer and transcript |
-| | `esc` | goes back; never stops anything |
+| | `esc` | clears a selection, or goes back; never stops anything |
 | | `pgup` `pgdn`, wheel | scroll the transcript |
+| | mouse drag, double/triple-click | selects text (character, word, line) and copies on release |
 | | `ctrl+z` | suspends odek (`fg` brings it back) |
 | composer | `enter` | sends, or puts the prompt in the queue while a turn runs |
 | | `ctrl+j` | begins a new line |
+| | `shift+arrows`, `ctrl+g` | selects text in the draft |
 | | `@` | completes files and sessions |
 | | `up` `down` | go through earlier prompts |
 | | `ctrl+v` | attaches the image in the clipboard |
@@ -60,11 +63,11 @@ It runs the agent in its own process. There is no server, no port, no token and 
 | | `[` `]` | go from turn to turn |
 | | `enter`, `o` | open a step here, or on the whole screen |
 | | `/`, `n`, `N` | find, next, previous |
-| | `y`, `ctrl+s` | copy, save to a file |
+| | `y`, `ctrl+s` | copy selection or item, save to a file |
 | browser | `[` `]`, `left` `right` | change the tab |
-| | `/`, `o` | filter, show the details on the whole screen |
+| | `/`, `o`, `y` | filter, show the details on the whole screen, copy details |
 
-Hold `shift` (`option` in some terminals) to select text with the mouse, or start with `--no-mouse`.
+Drag with the mouse anywhere in the interface to select text and copy it on release. Hold `shift` (`option` in some terminals) to use the terminal's own selection instead, or start with `--no-mouse`.
 
 ## Commands
 
@@ -93,7 +96,7 @@ Themes: `terminal` (the colours of the terminal, default), `dark`, `light`, `mon
 
 A file may have 5 MiB, a prompt 10 MiB in total. Larger images are made smaller. Files that usually hold credentials are refused, and so are symbolic links. The content reaches the model as untrusted, like any other file.
 
-Over SSH, the clipboard and the screen are those of the remote computer. `/copy` and `y` use the terminal (OSC 52) and reach yours, if the terminal allows it.
+Locally, copying writes to both the system clipboard (`pbcopy` on macOS; `wl-copy`, `xclip`, or `xsel` on Linux) and the terminal (OSC 52). Over SSH, `/copy`, `y`, and mouse selection use the terminal (OSC 52) and reach yours, if the terminal allows it.
 
 ## Approvals
 

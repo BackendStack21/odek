@@ -26,11 +26,12 @@ type composer struct {
 	back  int    // how far into the history, 0 is the draft
 	draft string // the text before going there
 
-	choices []Choice
-	list    ktui.List
-	from    int    // where the word that is completed begins
-	query   string // the @ query that choices are for or on their way
-	hushed  string // the text for which the list was dismissed
+	choices  []Choice
+	list     ktui.List
+	from     int    // where the word that is completed begins
+	query    string // the @ query that choices are for or on their way
+	hushed   string // the text for which the list was dismissed
+	dragging bool   // mouse drag selection inside area
 }
 
 // draft is what was not sent yet in a session.
@@ -271,6 +272,10 @@ func (c *composer) handle(u *UI, ev ktui.Event) {
 	case ktui.KeyEsc:
 		if u.palette {
 			u.closePalette()
+			return
+		}
+		if c.area.Selected() != "" {
+			c.area.Select(c.area.Pos, c.area.Pos)
 		}
 		return
 	case ktui.Ctrl | 'v':

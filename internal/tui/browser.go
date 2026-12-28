@@ -53,6 +53,7 @@ func (b *browser) page() *pageView {
 
 // show opens the browser on a tab, at the row with that key if it is not "".
 func (b *browser) show(u *UI, tab Tab, key string) {
+	u.sel.clear()
 	if tab == Sessions && key == "" && !b.open {
 		key = u.session
 	}
@@ -220,10 +221,15 @@ func (b *browser) draw(u *UI, v ktui.View, focus bool) {
 	list := v
 	b.side = 0
 	if v.W >= wide {
-		b.side = v.W*2/5 + 1 // the margin of the screen counts
-		list = v.CutLeft(v.W * 2 / 5)
+		listW := v.W * 2 / 5
+		b.side = listW + 1 // the margin of the screen counts
+		u.addRegion(region{x0: 1, hitX0: 1, y0: 2, x1: 1 + listW, y1: 2 + v.H})
+		u.addRegion(region{x0: 1 + listW + 2, hitX0: 1 + listW + 2, y0: 2, x1: max(u.w-1, 1+listW+2), y1: 2 + v.H})
+		list = v.CutLeft(listW)
 		v.CutLeft(2)
 		b.drawDetail(u, v)
+	} else {
+		u.addRegion(region{x0: 1, hitX0: 1, y0: 2, x1: max(u.w-1, 1), y1: 2 + v.H})
 	}
 	if p.typing || p.filter.Text != "" {
 		l := list.CutTop(1)
@@ -349,8 +355,11 @@ func (b *browser) hints() string {
 			s += " · " + a.Key.String() + " " + a.Label
 		}
 	}
-	if r := p.row(); r != nil && r.Detail != nil {
-		s += " · o read"
+	if r := p.row(); r != nil {
+		if r.Detail != nil {
+			s += " · o read"
+		}
+		s += " · y copy"
 	}
 	return s + " · / find · [ ] tab"
 }
@@ -428,6 +437,8 @@ func (b *browser) handle(u *UI, ev ktui.Event) {
 		if r := p.row(); r != nil && r.Detail != nil {
 			u.readDetail(r.Detail)
 		}
+	case 'y':
+		b.copyRow(u)
 	case ktui.KeyPgUp, ktui.KeyPgDn:
 		if b.side > 0 && p.have {
 			p.view.port().Handle(ev)
@@ -446,4 +457,36 @@ func (b *browser) handle(u *UI, ev ktui.Event) {
 			p.list.Cursor = before
 		}
 	}
+}
+
+func (b *browser) copyRow(u *UI) {
+	p := b.page()
+	r := p.row()
+	if r == nil {
+		return
+	}
+	if p.have && p.key == r.Key && p.view.doc.Text != "" {
+		u.copy(p.view.doc.Text)
+		return
+	}
+	if r.Detail != nil {
+		detail := r.Detail
+		fallback := r.Text
+		u.async(func(ctx context.Context) func() {
+			doc, err := detail(ctx)
+			return func() {
+				if err != nil {
+					u.fail(err)
+					return
+				}
+				text := doc.Text
+				if text == "" {
+					text = fallback
+				}
+				u.copy(text)
+			}
+		})
+		return
+	}
+	u.copy(r.Text)
 }
