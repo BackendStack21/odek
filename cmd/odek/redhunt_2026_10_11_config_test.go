@@ -19,6 +19,13 @@ import (
 // one file for linux and darwin.
 func replConfigOpenPTYSlave(t *testing.T) *os.File {
 	t.Helper()
+	_, slave := openPTY(t)
+	return slave
+}
+
+// openPTY opens a pseudo-terminal and returns its master and its slave.
+func openPTY(t *testing.T) (ptmx, slave *os.File) {
+	t.Helper()
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Skipf("no pty available: %v", err)
@@ -57,12 +64,12 @@ func replConfigOpenPTYSlave(t *testing.T) *os.File {
 	default:
 		t.Skipf("pty helper not implemented on %s", runtime.GOOS)
 	}
-	slave, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
+	slave, err = os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Skipf("open pty slave %s: %v", name, err)
 	}
 	t.Cleanup(func() { slave.Close() })
-	return slave
+	return ptmx, slave
 }
 
 // replConfigReadLine runs one ReadLine against a pipe pre-loaded with input

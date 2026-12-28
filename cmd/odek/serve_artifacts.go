@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BackendStack21/odek/internal/artifact"
+	"github.com/BackendStack21/odek/internal/config"
 	"github.com/BackendStack21/odek/internal/session"
 )
 
@@ -208,15 +210,13 @@ var browserUploads = struct {
 	entries map[string]browserUpload
 }{entries: map[string]browserUpload{}}
 
-func handleBrowserUpload(store *session.Store, model, workspace string) http.HandlerFunc {
+func handleBrowserUpload(store *session.Store, resolved config.ResolvedConfig, workspace string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		var sess *session.Session
-		var createdID string
-		uploadStored := false
 		if r.URL.Query().Get("session_id") != "" {
 			var code int
 			var msg string
@@ -231,89 +231,129 @@ func handleBrowserUpload(store *session.Store, model, workspace string) http.Han
 			http.Error(w, "upload must contain 1 byte to 5 MiB", 400)
 			return
 		}
-		name := filepath.Base(r.URL.Query().Get("name"))
-		if name == "" || name == "." || len(name) > 200 {
-			http.Error(w, "invalid filename", 400)
-			return
-		}
-		// MIME is inspected from bytes. Store only passive media/document types;
-		// executable formats and HTML cannot be introduced as media attachments.
-		media := strings.Split(http.DetectContentType(data), ";")[0]
-		switch media {
-		case "image/png", "image/jpeg", "image/gif", "image/webp", "audio/mpeg", "audio/wave", "audio/x-wav", "audio/ogg", "application/ogg", "application/pdf":
-		default:
-			http.Error(w, "unsupported binary attachment type", http.StatusUnsupportedMediaType)
-			return
-		}
-		if sess == nil {
-			sess, err = store.Create(nil, model, "Uploaded files")
-			if err != nil {
-				http.Error(w, "cannot create upload session", 500)
-				return
+		up, err := storeUpload(store, sess, resolved, workspace, "Uploaded files", r.URL.Query().Get("name"), data)
+		if err != nil {
+			code := 500
+			var failed *uploadError
+			if errors.As(err, &failed) {
+				code = failed.status
 			}
-			// A rejected upload never returns the new session's id or token,
-			// so the session must not outlive the request.
-			createdID = sess.ID
-			defer func() {
-				if !uploadStored {
-					_ = store.Delete(createdID)
-				}
-			}()
-		}
-		browserUploads.Lock()
-		defer browserUploads.Unlock()
-		if _, err := store.Load(sess.ID); err != nil {
-			http.Error(w, "upload session unavailable", http.StatusConflict)
+			http.Error(w, err.Error(), code)
 			return
 		}
-		if err := pruneBrowserUploadsLocked(workspace, len(data), time.Now()); err != nil {
-			http.Error(w, "upload retention cleanup failed", http.StatusServiceUnavailable)
-			return
-		}
-		id := newTurnID()
-		suffix := map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "audio/mpeg": ".mp3", "audio/wave": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg", "application/ogg": ".ogg", "application/pdf": ".pdf"}[media]
-		rel := filepath.Join(".odek-artifacts", "uploads", sess.ID, id+suffix)
-		root, err := openUploadRoot(workspace, true)
-		if err != nil {
-			http.Error(w, "upload storage unavailable", 500)
-			return
-		}
-		defer root.Close()
-		sessionRoot, err := openUploadDir(root, sess.ID, true)
-		if err != nil {
-			http.Error(w, "upload storage unavailable", 500)
-			return
-		}
-		defer sessionRoot.Close()
-		f, err := sessionRoot.OpenFile(filepath.Base(rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			http.Error(w, "cannot store upload", 500)
-			return
-		}
-		_, err = f.Write(data)
-		closeErr := f.Close()
-		if err != nil || closeErr != nil {
-			_ = sessionRoot.Remove(filepath.Base(rel))
-			http.Error(w, "cannot store upload", 500)
-			return
-		}
-		uploadStored = true
-		full := filepath.Join(workspace, rel)
-		browserUploads.entries[id] = browserUpload{sessionID: sess.ID, path: full, name: name, size: len(data), workspace: workspace, created: time.Now().UTC()}
-		digest := sha256.Sum256(data)
-		size := int64(len(data))
-		ref := artifact.Ref{Schema: artifact.SchemaArtifactRef, ID: id, URI: artifact.FileURI(full), MediaType: media, SHA256: hex.EncodeToString(digest[:]), SizeBytes: &size}
-		if item, e := browserArtifacts.capture(sess.ID, ref, []string{filepath.Dir(full)}); e == nil {
-			browserArtifacts.Lock()
-			if saved, ok := browserArtifacts.entries[item.ID]; ok {
-				saved.Name = name
-				browserArtifacts.entries[item.ID] = saved
-			}
-			browserArtifacts.Unlock()
-		}
-		writeAPIJSON(w, 201, map[string]any{"upload_id": id, "session_id": sess.ID, "auth_token": sess.AuthToken, "name": name, "media_type": media, "size_bytes": len(data)})
+		writeAPIJSON(w, 201, map[string]any{"upload_id": up.id, "session_id": up.sess.ID, "auth_token": up.sess.AuthToken, "name": up.name, "media_type": up.media, "size_bytes": len(data)})
 	}
 }
+
+// storedUpload is an attachment that a prompt can refer to by its id.
+type storedUpload struct {
+	id, name, media string
+	sess            *session.Session
+}
+
+// uploadError is a refused upload and the HTTP status that says so.
+type uploadError struct {
+	status int
+	msg    string
+}
+
+func (e *uploadError) Error() string { return e.msg }
+
+// storeUpload keeps a private copy of a media file for a session, and creates
+// one with that title if sess is nil.
+const (
+	maxUploadName           = 200
+	maxTotalAttachmentBytes = 10 << 20 // of a prompt
+)
+
+// uploadSuffix has the media that may be stored, by the type that their bytes
+// show, with the ending of the stored file.
+var uploadSuffix = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "audio/mpeg": ".mp3", "audio/wave": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg", "application/ogg": ".ogg", "application/pdf": ".pdf"}
+
+func uploadMedia(data []byte) string {
+	return strings.Split(http.DetectContentType(data), ";")[0]
+}
+
+func storeUpload(store *session.Store, sess *session.Session, resolved config.ResolvedConfig, workspace, title, name string, data []byte) (*storedUpload, error) {
+	name = filepath.Base(name)
+	if name == "" || name == "." || len(name) > maxUploadName {
+		return nil, &uploadError{http.StatusBadRequest, "invalid filename"}
+	}
+	// MIME is inspected from bytes. Store only passive media/document types;
+	// executable formats and HTML cannot be introduced as media attachments.
+	media := uploadMedia(data)
+	suffix, ok := uploadSuffix[media]
+	if !ok {
+		return nil, &uploadError{http.StatusUnsupportedMediaType, "unsupported binary attachment type"}
+	}
+	uploadStored := false
+	if sess == nil {
+		var err error
+		sess, err = store.Create(nil, resolved.Model, title)
+		if err != nil {
+			return nil, &uploadError{http.StatusInternalServerError, "cannot create upload session"}
+		}
+		// A rejected upload never returns the new session's id or token,
+		// so the session must not outlive the request.
+		createdID := sess.ID
+		defer func() {
+			if !uploadStored {
+				_ = store.Delete(createdID)
+			}
+		}()
+		// The turn that follows takes it for a session that exists.
+		sess.Sandbox, sess.Provider = resolved.Sandbox, resolved.Provider
+		if err := store.Save(sess); err != nil {
+			return nil, &uploadError{http.StatusInternalServerError, "cannot create upload session"}
+		}
+	}
+	browserUploads.Lock()
+	defer browserUploads.Unlock()
+	if _, err := store.Load(sess.ID); err != nil {
+		return nil, &uploadError{http.StatusConflict, "upload session unavailable"}
+	}
+	if err := pruneBrowserUploadsLocked(workspace, len(data), time.Now()); err != nil {
+		return nil, &uploadError{http.StatusServiceUnavailable, "upload retention cleanup failed"}
+	}
+	id := newTurnID()
+	rel := filepath.Join(".odek-artifacts", "uploads", sess.ID, id+suffix)
+	root, err := openUploadRoot(workspace, true)
+	if err != nil {
+		return nil, &uploadError{http.StatusInternalServerError, "upload storage unavailable"}
+	}
+	defer root.Close()
+	sessionRoot, err := openUploadDir(root, sess.ID, true)
+	if err != nil {
+		return nil, &uploadError{http.StatusInternalServerError, "upload storage unavailable"}
+	}
+	defer sessionRoot.Close()
+	f, err := sessionRoot.OpenFile(filepath.Base(rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, &uploadError{http.StatusInternalServerError, "cannot store upload"}
+	}
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		_ = sessionRoot.Remove(filepath.Base(rel))
+		return nil, &uploadError{http.StatusInternalServerError, "cannot store upload"}
+	}
+	uploadStored = true
+	full := filepath.Join(workspace, rel)
+	browserUploads.entries[id] = browserUpload{sessionID: sess.ID, path: full, name: name, size: len(data), workspace: workspace, created: time.Now().UTC()}
+	digest := sha256.Sum256(data)
+	size := int64(len(data))
+	ref := artifact.Ref{Schema: artifact.SchemaArtifactRef, ID: id, URI: artifact.FileURI(full), MediaType: media, SHA256: hex.EncodeToString(digest[:]), SizeBytes: &size}
+	if item, e := browserArtifacts.capture(sess.ID, ref, []string{filepath.Dir(full)}); e == nil {
+		browserArtifacts.Lock()
+		if saved, ok := browserArtifacts.entries[item.ID]; ok {
+			saved.Name = name
+			browserArtifacts.entries[item.ID] = saved
+		}
+		browserArtifacts.Unlock()
+	}
+	return &storedUpload{id: id, name: name, media: media, sess: sess}, nil
+}
+
 func resolveBrowserUpload(id, sid string) (browserUpload, bool) {
 	browserUploads.Lock()
 	defer browserUploads.Unlock()

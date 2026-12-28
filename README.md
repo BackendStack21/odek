@@ -15,13 +15,14 @@ go install github.com/BackendStack21/odek/cmd/odek@v2.11.2
 
 # Use (provider env key — DEEPSEEK_API_KEY for the default provider)
 export DEEPSEEK_API_KEY=sk-...
-odek run "How many lines in go.mod?"
+odek                                    # full-screen terminal interface
+odek run "How many lines in go.mod?"    # one task, one answer
 # → 3 lines
 ```
 
 **Build requirements:** Go **1.25.13 or newer**. The `go` directive in `go.mod` pins this floor because earlier 1.25.x toolchains ship reachable standard-library CVEs; CI additionally runs `govulncheck` on every push/PR so new advisories fail the build.
 
-**New here?** The step-by-step install guide — including the GLM 5.3 Flash (z.ai) setup and the optional bodek TUI — lives in [GETTING_STARTED.md](GETTING_STARTED.md).
+**New here?** The step-by-step install guide — including the GLM 5.3 Flash (z.ai) setup — lives in [GETTING_STARTED.md](GETTING_STARTED.md).
 
 ---
 
@@ -31,8 +32,8 @@ odek is not a framework. It's a **runtime** — the smallest possible surface ar
 
 | | odek | Python agents (LangChain, CrewAI, etc.) |
 |---|---|---|
-| Dependencies | **6.** 3× 21no.de, 3× golang.org/x | 200+ packages |
-| Binary size | ~15 MB static | 50-200 MB with venv |
+| Dependencies | **8.** 4× 21no.de ([go-llm-sdk](https://github.com/BackendStack21/go-llm-sdk), [go-mcp](https://github.com/BackendStack21/go-mcp), [go-vector](https://github.com/BackendStack21/go-vector), [kTerminalUI](https://github.com/BackendStack21/kTerminalUI)), 4× golang.org/x | 200+ packages |
+| Binary size | ~20 MB static | 50-200 MB with venv |
 | Startup | **Instant** | 2-10s (Python imports) |
 | Sandbox | **Default-on** Docker sandbox (`--no-sandbox` to opt out) | Requires manual Docker setup |
 | Tool interface | One interface, one method | Class hierarchies + decorators |
@@ -42,7 +43,7 @@ odek is not a framework. It's a **runtime** — the smallest possible surface ar
 ## Strategic Features
 
 ### 🔒 Sandboxed Execution
-Every session can run in an isolated Docker container: no network, no host mounts beyond the working directory, zero capabilities, destroyed on exit. Sandboxing is **on by default** for `odek run`, `odek repl`, and `odek serve`; opt out with `--no-sandbox` / `ODEK_NO_SANDBOX=1` (unsandboxed runs warn loudly, and `ODEK_REQUIRE_SANDBOX=1` makes them fatal). `--ctx` files are auto-injected into the container at `/workspace/`. Full security model in [docs/SANDBOXING.md](docs/SANDBOXING.md).
+Every session can run in an isolated Docker container: no network, no host mounts beyond the working directory, zero capabilities, destroyed on exit. Sandboxing is **on by default** for `odek`, `odek run`, `odek repl`, and `odek serve`; opt out with `--no-sandbox` / `ODEK_NO_SANDBOX=1` (unsandboxed runs warn loudly, and `ODEK_REQUIRE_SANDBOX=1` makes them fatal). `--ctx` files are auto-injected into the container at `/workspace/`. Full security model in [docs/SANDBOXING.md](docs/SANDBOXING.md).
 
 ### 🛡️ Prompt-Injection-Aware
 External content the agent ingests (`browser`, `read_file`, `shell`, `search_files`, `transcribe`, `vision`, `web_search`, `session_search`, MCP tools) is wrapped in per-call nonce'd `<untrusted_content>` boundaries so the model can distinguish data from instructions. Redirect hops are re-classified (`browser`/`http_request`), MCP tool descriptions are scanned for injection at registration, and the MCP error channel is wrapped too. The danger classifier parses shell syntax (quoting, substitutions, brace and `$IFS` tricks, wrappers, loops and conditionals, here-documents) and judges every command a line would run; it fails closed on what it cannot parse, and uploads, secret reads, and unread scripts get their own prompts. Approval prompts show the command with control and bidi characters escaped. Approvers engage friction mode after 3 same-class approvals in 60 s. Memory episodes from tainted sessions are stored but never auto-replayed. Imported and project skills track provenance — untrusted ones stay excluded from trigger matching until explicit `odek skill promote --force`. `odek audit <session-id>` surfaces every ingest + per-turn divergence heuristic. Full threat model in [docs/SECURITY.md](docs/SECURITY.md).
@@ -73,6 +74,9 @@ CLI and service activity is recorded in a local metadata-only `odek.log/v1` JSON
 ### 🔌 LLM-Agnostic
 Multi-provider via [go-llm-sdk](https://github.com/BackendStack21/go-llm-sdk): DeepSeek, OpenAI, Anthropic, Gemini, Z.ai (GLM), Kimi, OpenRouter, plus any OpenAI-compatible gateway. Provider id + model — no auto-thinking or auto-timeout from the model name. [docs/PROVIDERS.md](docs/PROVIDERS.md)
 
+### 🖥️ Terminal Interface
+Type `odek`: a full-screen workspace with streaming answers, plan, diffs, approvals, sessions, background jobs, sub-agents, memory, schedules, **file attachments, clipboard images and screenshots**. It runs the agent in-process — no server, no port, no token — and is drawn by [kTerminalUI](https://github.com/BackendStack21/kTerminalUI), our own module. [docs/TUI.md](docs/TUI.md)
+
 ### 🌐 Web UI
 `odek serve` — browser-based agent with `@` resource completion (`@file.go`, `@sess:abc123`), **drag-and-drop file attachments**, WebSocket streaming, and a full IDE-style console. [docs/WEBUI.md](docs/WEBUI.md)
 
@@ -83,7 +87,7 @@ Run agent tasks directly from Telegram via long-polling. Supports slash commands
 Run agent tasks on a cron schedule and deliver results to Telegram, stdout, or a log — no external cron daemon. The scheduler runs **in-process** (inside `odek telegram` or a standalone `odek schedule daemon`), so a scheduled task sees the same resolved config (API key, model, bot token) an interactive run does. Stdlib-only cron parser with Vixie day-of-month/day-of-week semantics, per-job timezones, missed-run catchup, and a singleton lock so jobs never double-fire. `odek schedule add --cron "0 9 * * 1-5" --deliver telegram "..."`. [docs/SCHEDULES.md](docs/SCHEDULES.md)
 
 ### 📎 File Attachments
-Attach files to any prompt with `--ctx` / `-c` (CLI), `@filename` inline references (CLI + REPL + Web UI), or drag-and-drop (Web UI). File content is injected as context blocks before the task — no tool calls needed. Comma-separate multiple files: `--ctx main.go,lib.go`. [docs/CLI.md#file-attachments](docs/CLI.md#file-attachments)
+Attach files to any prompt with `--ctx` / `-c` (CLI), `@filename` inline references (everywhere), `/attach`, `ctrl+v` and `/screenshot` (terminal interface), or drag-and-drop (Web UI). File content is injected as context blocks before the task — no tool calls needed. Comma-separate multiple files: `--ctx main.go,lib.go`. [docs/CLI.md#file-attachments](docs/CLI.md#file-attachments)
 
 ### 🔗 MCP (Two-Way)
 **Server** (`odek mcp`) — expose odek's built-in tools over stdio to Claude Code, Cursor, or any MCP client. **Client** (`mcp_servers` in `~/.odek/config.json` or `./odek.json`) — spawn external MCP servers and register their tools as `<server>__<tool>`. Per-server limits and fail-closed `file://` artifact refs: [odek-extension/v1](docs/EXTENSIONS.md). Both directions in one binary. [docs/MCP.md](docs/MCP.md)
@@ -99,6 +103,9 @@ Built-in `read_file`, `write_file`, `search_files`, `patch`, `shell`, and `brows
 ## Quick Start
 
 ```bash
+# Full-screen interface
+odek
+
 # Single-shot task
 odek run "List the files"
 
@@ -129,6 +136,7 @@ odek run "@README.md what does this project do?"
 
 | Command | What it does |
 |---------|-------------|
+| `odek`, `odek tui [flags]` | Full-screen terminal interface |
 | `odek run <task>` | Single-shot task |
 | `odek run --session <task>` | Save conversation as session |
 | `odek continue [--id <id>] [flags] <task>` | Resume a saved session (per-turn run flags accepted; provider, model, system prompt and sandbox stay pinned) |
@@ -205,6 +213,7 @@ and configuration changes. `delegate_tasks` and background job tools remain.
 | [Sandboxing](docs/SANDBOXING.md) | Docker isolation model, config, security hardening |
 | [Security](docs/SECURITY.md) | Threat model, prompt injection defense, sandbox model |
 | [Sub-Agents](docs/SUBAGENTS.md) | Task decomposition, delegation tool, subagent protocol, capability profiles |
+| [Terminal Interface](docs/TUI.md) | `odek`: screen, keys, commands, attachments, approvals |
 | [Web UI](docs/WEBUI.md) | `odek serve`, WebSocket protocol, `@` resource resolution |
 | [Skills](docs/CLI.md#skills) | Trigger-matched skills, import |
 | [MCP](docs/MCP.md) | `odek mcp` server + `mcp_servers` client |

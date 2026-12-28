@@ -1,22 +1,19 @@
-# Web UI gallery
+# Interface gallery
 
-These 1280 × 720 screenshots show the real bundled Web UI using synthetic
-sessions from `scripts/webui/fixture-server.mjs`, captured at revision `a78f94dc`.
-They contain no provider credentials or private session data. The fixture's
-example results are presentation data, not evidence of an actual agent run.
+These pictures show the real `odek` terminal interface: the built binary in a
+104 × 29 terminal, captured with tmux and drawn with JetBrains Mono on `#0b0c10`.
+Each file is 2560 × 1440 and shown at 1280 × 720. The model was a local script
+and the Docker CLI a stand-in, the project (`~/ledger`) is made up, and nothing
+was sent anywhere. They contain no credentials or private session data, and the
+model name in the status line is only the configured name.
 
-To refresh, run `node scripts/webui/fixture-server.mjs` and open the printed URL
-at 1280 × 720 in dark mode, with the session rail open. Capture:
+To refresh, open `odek` in a small Go project with a failing test and capture:
 
-- `results.png` — open “Build a better workspace”, open the inspector,
-  Deliverables → Inspect all activity → the `diff` result.
-- `plan.png` — the same session with the inspector on Overview.
-- `approval.png` — in a new session, send a prompt containing
-  “upload the test report”; the fixture raises a `network_upload` approval.
-- `agents.png` — in a new session, send a prompt containing “in parallel”;
-  expand the `delegate_tasks` group, open the inspector, and scroll to Agents.
-- `workspace.png` — a new session with a task typed in the composer.
-- `commands.png` — “Build a better workspace” with the palette open (⌘K).
+- `tui-turn.png` — the finished answer to a prompt that asks for the fix.
+- `tui-approval.png` — a `network_upload` approval that is ready to be answered.
+- `tui-results.png` — `/results` with the changed file selected.
+- `tui-image.png` — `ctrl+o` after attaching an image.
+- `tui-agents.png` — `/agents` while three sub-agents run.
+- `tui-commands.png` — the command list (`ctrl+p`).
 
-Hide the transient toast before capturing. Keep image filenames and dimensions
-consistent with the landing page, and update this revision when refreshing.
+Keep names and dimensions consistent with the landing page.

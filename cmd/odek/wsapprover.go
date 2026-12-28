@@ -45,6 +45,17 @@ type approvalRequest struct {
 	// and autocloses the card when the matching approval_expired frame
 	// arrives. omitempty keeps pre-timeout clients unaffected.
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+
+	// The parts of Description, for a surface that tells what odek knows
+	// from what the model says.
+	about approvalAbout
+}
+
+// approvalAbout says where the parts of a description come from.
+type approvalAbout struct {
+	Tool  string // the tool that asks, if there is no other description
+	Fact  string // found out by odek
+	Claim string // by the model
 }
 
 // allowTrustForClass mirrors the TTYApprover policy: destructive, blocked,
@@ -193,13 +204,30 @@ func (a *wsApprover) shouldFriction(cls danger.RiskClass) (bool, int) {
 }
 
 func (a *wsApprover) PromptCommand(cls danger.RiskClass, cmd, description string) error {
-	return a.promptCommandWithBatch(cls, cmd, description, nil)
+	about := approvalAbout{Claim: description}
+	if cls == danger.UntrustedArgsClass {
+		about = approvalAbout{Fact: description} // the taint gate asks
+	}
+	return a.promptCommandWithBatch(cls, cmd, description, about, nil)
+}
+
+// PromptCommandWithFact is PromptCommand for a description by the model that
+// odek has something to add to.
+func (a *wsApprover) PromptCommandWithFact(cls danger.RiskClass, cmd, claim, fact string) error {
+	return a.promptCommandWithBatch(cls, cmd, withFact(claim, fact), approvalAbout{Claim: claim, Fact: fact}, nil)
+}
+
+func withFact(claim, fact string) string {
+	if claim == "" {
+		return fact
+	}
+	return claim + " (" + fact + ")"
 }
 
 // PromptBatch prompts for a batch approval card while evaluating and recording
 // friction across every underlying risk class represented on the card.
 func (a *wsApprover) PromptBatch(classes []danger.RiskClass, card string) error {
-	return a.promptCommandWithBatch(danger.ToolBatchClass, card, "", classes)
+	return a.promptCommandWithBatch(danger.ToolBatchClass, card, "", approvalAbout{}, classes)
 }
 
 func (a *wsApprover) consumeBatchGrantLocked(cls danger.RiskClass, resource string) bool {
@@ -215,7 +243,7 @@ func (a *wsApprover) consumeBatchGrantLocked(cls danger.RiskClass, resource stri
 	return false
 }
 
-func (a *wsApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, description string, batchClasses []danger.RiskClass) error {
+func (a *wsApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, description string, about approvalAbout, batchClasses []danger.RiskClass) error {
 	// A closed approver belongs to a run that already ended: nobody can
 	// answer, so deny at once (even trusted classes) instead of waiting
 	// out the approval timeout on a request no client can see.
@@ -313,6 +341,11 @@ func (a *wsApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, descripti
 		Friction:          friction,
 		FrictionApprovals: approvalCount,
 		TimeoutSeconds:    int(timeout / time.Second),
+		about: approvalAbout{
+			Tool:  danger.SanitizeInline(about.Tool),
+			Fact:  danger.SanitizeForDisplay(about.Fact),
+			Claim: danger.SanitizeForDisplay(about.Claim),
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("approval: send failed: %w", err)
@@ -401,7 +434,7 @@ func (a *wsApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, descripti
 }
 
 func (a *wsApprover) PromptOperation(op danger.ToolOperation) error {
-	return a.PromptCommand(op.Risk, op.Resource, fmt.Sprintf("tool=%s", op.Name))
+	return a.promptCommandWithBatch(op.Risk, op.Resource, fmt.Sprintf("tool=%s", op.Name), approvalAbout{Tool: op.Name}, nil)
 }
 
 // retirePending removes a pending approval under the lock and returns an

@@ -32,7 +32,7 @@ func TestServeDeletedSessionStopsJobsAndUploads(t *testing.T) {
 	}
 	mgr := bgproc.NewManager(bgproc.Config{}, nil)
 	defer mgr.Shutdown()
-	wireServeSessionCleanup(store, mgr, workspace)
+	wireServeSessionCleanup(store, func() *bgproc.Manager { return mgr }, workspace)
 	turnCtx, cancelTurn := context.WithCancel(context.Background())
 	defer cancelTurn()
 	unregister := registerPromptCancel(sess.ID, cancelTurn)
@@ -41,7 +41,7 @@ func TestServeDeletedSessionStopsJobsAndUploads(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/uploads?name=image.png&session_id="+sess.ID, bytes.NewReader(png))
 	req.Header.Set("X-Session-Token", sess.AuthToken)
 	out := httptest.NewRecorder()
-	handleBrowserUpload(store, "model", workspace)(out, req)
+	handleBrowserUpload(store, config.ResolvedConfig{Model: "model"}, workspace)(out, req)
 	if out.Code != 201 {
 		t.Fatal(out.Code, out.Body.String())
 	}

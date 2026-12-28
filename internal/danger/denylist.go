@@ -42,7 +42,12 @@ func denylistMatch(cmd string, denylist []string) bool {
 	if len(entries) == 0 {
 		return false
 	}
-	return denyScan(cmd, &denyCtx{entries: entries, seen: map[string]int{}, walkBudget: 8*len(cmd) + 2048}, 0)
+	dc := &denyCtx{entries: entries, seen: map[string]int{}, walkBudget: 8*len(cmd) + 2048}
+	if denyScan(cmd, dc, 0) {
+		return true
+	}
+	dash, ok := asDash(cmd)
+	return ok && denyScan(dash, dc, 0)
 }
 
 // denyCtx carries the compiled entries and the set of command lines and
@@ -91,13 +96,13 @@ func (dc *denyCtx) settle(key string, mark int) {
 }
 
 func denyScan(cmd string, dc *denyCtx, depth int) bool {
-	if denyScanVars(cmd, dc, depth, nil, nil, false) {
+	if denyScanVars(cmd, dc, depth, nil, nil, reading{}) {
 		return true
 	}
-	if hasPositionalParamRef(cmd) {
-		return denyScanVars(cmd, dc, depth, nil, nil, true)
+	if hasPositionalParamRef(cmd) && denyScanVars(cmd, dc, depth, nil, nil, reading{keepPositionals: true}) {
+		return true
 	}
-	return false
+	return (strings.Contains(cmd, "$(") || strings.Contains(cmd, "`")) && denyScanVars(cmd, dc, depth, nil, nil, reading{silent: true})
 }
 
 // denyScanVars is denyScan with the shell variables earlier commands of the
@@ -105,7 +110,7 @@ func denyScan(cmd string, dc *denyCtx, depth int) bool {
 // `c=push; git $c` are matched as the commands they run. It also tracks
 // aliases, command-table bindings (`hash -p`, `BASH_CMDS`), function
 // definitions/calls, `set --` positional parameters, and static `for` loops.
-func denyScanVars(cmd string, dc *denyCtx, depth int, inherited map[string]string, aliasSkip []string, keepPos bool) bool {
+func denyScanVars(cmd string, dc *denyCtx, depth int, inherited map[string]string, aliasSkip []string, as reading) bool {
 	if depth > maxSubstDepth {
 		dc.cuts++
 		return false
@@ -114,17 +119,13 @@ func denyScanVars(cmd string, dc *denyCtx, depth int, inherited map[string]strin
 	for k, v := range inherited {
 		vars[k] = v
 	}
-	posTag := "0"
-	if keepPos {
-		posTag = "1"
-	}
-	scanKey := "scan\x00" + posTag + "\x00" + cmd + "\x00" + denyVarsKey(inherited) + "\x00" + strings.Join(aliasSkip, ",")
+	scanKey := "scan\x00" + strconv.FormatBool(as.keepPositionals) + strconv.FormatBool(as.silent) + "\x00" + cmd + "\x00" + denyVarsKey(inherited) + "\x00" + strings.Join(aliasSkip, ",")
 	scan, mark := dc.firstVisit(scanKey, depth)
 	if !scan {
 		return false
 	}
 	defer dc.settle(scanKey, mark)
-	main, subs := normalizeOpts(cmd, keepPos)
+	main, subs := normalizeOpts(cmd, as)
 	unquoted := unquotedVariableRefs(main)
 	tokens, ops, _ := tokenizeMarked(main)
 	aliases := newAliasTable()
@@ -149,7 +150,7 @@ func denyScanVars(cmd string, dc *denyCtx, depth int, inherited map[string]strin
 		if exps, _ := aliases.expansions(expanded, aliasSkip); len(exps) > 0 {
 			for _, exp := range exps {
 				nextSkip := append(append([]string(nil), aliasSkip...), exp.names...)
-				if denyScanVars(exp.text, dc, depth+1, vars, nextSkip, keepPos) {
+				if denyScanVars(exp.text, dc, depth+1, vars, nextSkip, as) {
 					return expanded, true
 				}
 			}
@@ -371,7 +372,7 @@ func denyScanVars(cmd string, dc *denyCtx, depth int, inherited map[string]strin
 		}
 	}
 	for _, sub := range subs {
-		if denyScanVars(sub, dc, depth+1, vars, nil, keepPos) {
+		if denyScanVars(sub, dc, depth+1, vars, nil, as) {
 			return true
 		}
 	}

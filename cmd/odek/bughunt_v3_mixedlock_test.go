@@ -37,6 +37,13 @@ func TestAcquireScheduleLock_RefusesLiveForeignPid(t *testing.T) {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 	}()
+	// The command line can be read only a moment after the process has begun.
+	proc := filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "cmdline")
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if line, err := os.ReadFile(proc); err != nil || len(line) > 0 {
+			break
+		}
+	}
 	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
 		t.Fatal(err)
 	}

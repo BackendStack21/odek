@@ -385,17 +385,13 @@ func (t *shellTool) promptUserGated(cmd, description string, targets []string) e
 		// for another class cannot turn an unread-file prompt into session trust.
 		cls = danger.UnreadExec
 	}
+	unread := ""
 	if len(targets) > 0 {
 		// Stronger finding alongside unread targets: still surface which
 		// scripts would run unread.
 		// The description comes from the model, which may be the one being
 		// misled, so it never displaces the list of what would run.
-		unread := fmt.Sprintf("also executes an unread script: %s", strings.Join(targets, ", "))
-		if description == "" {
-			description = unread
-		} else {
-			description += " (" + unread + ")"
-		}
+		unread = fmt.Sprintf("also executes an unread script: %s", strings.Join(targets, ", "))
 	}
 
 	// Get or create the approver. Reuse a single TTYApprover per tool instance
@@ -416,7 +412,17 @@ func (t *shellTool) promptUserGated(cmd, description string, targets []string) e
 	}
 	t.trustedMu.Unlock()
 
-	err := approver.PromptCommand(cls, cmd, description)
+	var err error
+	if a, ok := approver.(interface {
+		PromptCommandWithFact(cls danger.RiskClass, cmd, claim, fact string) error
+	}); ok && unread != "" {
+		err = a.PromptCommandWithFact(cls, cmd, description, unread)
+	} else {
+		if unread != "" {
+			description = withFact(description, unread)
+		}
+		err = approver.PromptCommand(cls, cmd, description)
+	}
 	if err == nil {
 		// Sync trusted classes back if using TTYApprover
 		if tty, ok := approver.(*danger.TTYApprover); ok {

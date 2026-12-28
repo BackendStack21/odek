@@ -1,12 +1,12 @@
 # odek
 
-> odek is a minimal autonomous agent runtime written in Go — a ReAct (Reasoning + Acting) loop with zero frameworks (stdlib plus 7 direct modules, 8 total in `go.sum`), shipped as a single ~15 MB static binary with instant startup. It runs tasks from the CLI, an interactive REPL, an embedded web UI, a Telegram bot, scheduled jobs, or as a Go library, and can execute shell commands, edit files, browse the web, transcribe audio, analyze images, spawn OS-process sub-agents, and connect to MCP servers.
+> odek is a minimal autonomous agent runtime written in Go — a ReAct (Reasoning + Acting) loop with zero frameworks (stdlib plus 8 direct modules, 9 total in `go.sum`), shipped as a single ~20 MB static binary with instant startup. `odek` alone opens a full-screen terminal interface; it also runs tasks from the CLI, an interactive REPL, an embedded web UI, a Telegram bot, scheduled jobs, or as a Go library, and can execute shell commands, edit files, browse the web, transcribe audio, analyze images, spawn OS-process sub-agents, and connect to MCP servers.
 
 Module path: `github.com/BackendStack21/odek`. Repository: https://github.com/BackendStack21/odek
 
 ## Start here
 
-- [Getting Started](https://raw.githubusercontent.com/BackendStack21/odek/main/GETTING_STARTED.md): from zero to first task — install, provider setup, Docker sandbox, and the optional bodek TUI
+- [Getting Started](https://raw.githubusercontent.com/BackendStack21/odek/main/GETTING_STARTED.md): from zero to first task — install, provider setup, Docker sandbox, and the terminal interface
 - [Cheat Sheet](https://odek.21no.de/CHEATSHEET.md): CLI quick reference and the most common commands at a glance
 - [CLI Reference](https://odek.21no.de/CLI.md): every command, flag, and subcommand (`run`, `serve`, `telegram`, `schedule`, `subagent`, `memory`, `skill`, `audit`, `cleanup`, `logs`, `upgrade`, `mcp`)
 - [Configuration](https://odek.21no.de/CONFIG.md): five-layer config priority (`~/.odek/secrets.env` → `~/.odek/config.json` → `./odek.json` → `ODEK_*` env vars → CLI flags) and every config field
@@ -36,8 +36,9 @@ Module path: `github.com/BackendStack21/odek`. Repository: https://github.com/Ba
 
 ## Interfaces and deployment
 
+- [Terminal Interface](https://odek.21no.de/TUI.md): `odek` — the default full-screen interface; runs the agent in-process without a server (screen, keys, commands, attachments, approvals)
 - [Web UI](https://odek.21no.de/WEBUI.md): `odek serve` — embedded single-page UI, WebSocket protocol, CSRF/session tokens, REST API
-- [bodek TUI](https://bodek.21no.de): optional pure Bubble Tea terminal workspace for `odek serve`
+- [bodek](https://bodek.21no.de): earlier terminal client over `odek serve`, from before odek had its own terminal interface
 - [Telegram Bot](https://odek.21no.de/TELEGRAM.md): bot setup, slash commands, voice/photo handling, chat-scoped sessions and plans
 - [Schedules](https://odek.21no.de/SCHEDULES.md): `odek schedule` — recurring/one-shot autonomous runs
 - [Docker Compose Guide](https://odek.21no.de/DOCKER_COMPOSE_USER_GUIDE.md): running odek in Docker under two permission profiles

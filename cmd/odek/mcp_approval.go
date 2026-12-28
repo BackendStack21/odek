@@ -20,7 +20,6 @@ import (
 	"github.com/BackendStack21/odek/internal/fsatomic"
 	"github.com/BackendStack21/odek/internal/guard"
 	"github.com/BackendStack21/odek/internal/mcpclient"
-	"golang.org/x/term"
 )
 
 // mcpApprovalsFile is the persistent store for user-approved project-level MCP
@@ -33,7 +32,7 @@ func mcpApprovalEnv() bool {
 	return os.Getenv("ODEK_APPROVE_MCP") == "1"
 }
 
-// approveMCPServers requires explicit user approval for any MCP servers that
+// approveMCPServersWithTTY requires explicit user approval for any MCP servers that
 // were introduced by the project-level ./odek.json config. Global servers from
 // ~/.odek/config.json are considered operator-trusted and do not require
 // approval.
@@ -44,15 +43,9 @@ func mcpApprovalEnv() bool {
 //  3. A prior approval for the same project/server/command/args fingerprint is
 //     persisted in ~/.odek/mcp_approvals.json.
 //
-// If approval is required and cannot be obtained, approveMCPServers returns an
-// error and the command should abort before spawning any MCP subprocess.
-func approveMCPServers(resolved config.ResolvedConfig, stdin io.Reader, stdout io.Writer) error {
-	isTTY := stdin == os.Stdin && term.IsTerminal(int(os.Stdin.Fd()))
-	return approveMCPServersWithTTY(resolved, stdin, stdout, isTTY)
-}
-
-// approveMCPServersWithTTY is the testable core of approveMCPServers. The tty
-// argument tells the function whether it may prompt interactively.
+// If approval is required and cannot be obtained, it returns an error and
+// the command should abort before spawning any MCP subprocess. The tty argument
+// tells whether stdin and stdout may be used to ask.
 func approveMCPServersWithTTY(resolved config.ResolvedConfig, stdin io.Reader, stdout io.Writer, tty bool) error {
 	if len(resolved.ProjectMCPServerNames) == 0 {
 		return nil
@@ -229,8 +222,8 @@ func saveMCPApprovals(approvals map[string]bool) error {
 // mcpToolApprovalsFile is the persistent store for user-approved MCP tools.
 const mcpToolApprovalsFile = "mcp_tool_approvals.json"
 
-// approveMCPTools requires explicit user approval for each tool an MCP server
-// advertises. Project-level servers must already have passed approveMCPServers
+// approveMCPToolsWithTTY requires explicit user approval for each tool an MCP
+// server advertises. Project-level servers must already have passed the server approval
 // before discovery; this layer asks about each individual tool so a server
 // cannot silently register a spoofed or unwanted tool.
 //
@@ -241,12 +234,6 @@ const mcpToolApprovalsFile = "mcp_tool_approvals.json"
 // persisted approval is keyed to the tool's input schema and description as
 // well as the server identity, so a server that changes either must
 // re-prompt instead of reusing the old approval.
-func approveMCPTools(projectDir, serverName string, cfg mcpclient.ServerConfig, defs []mcpclient.ToolDef, stdin io.Reader, stdout io.Writer, g guard.Guard, guardCfg guard.Config) ([]mcpclient.ToolDef, error) {
-	isTTY := stdin == os.Stdin && term.IsTerminal(int(os.Stdin.Fd()))
-	return approveMCPToolsWithTTY(projectDir, serverName, cfg, defs, stdin, stdout, isTTY, g, guardCfg)
-}
-
-// approveMCPToolsWithTTY is the testable core.
 func approveMCPToolsWithTTY(projectDir, serverName string, cfg mcpclient.ServerConfig, defs []mcpclient.ToolDef, stdin io.Reader, stdout io.Writer, tty bool, g guard.Guard, guardCfg guard.Config) ([]mcpclient.ToolDef, error) {
 	if len(defs) == 0 {
 		return nil, nil

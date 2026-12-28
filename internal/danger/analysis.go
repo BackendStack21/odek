@@ -108,7 +108,16 @@ func (c *DangerousConfig) PromptClassForCommand(cmd string) RiskClass {
 // substitutions, compound commands, pipelines and command wrappers.
 func Analyze(cmd string) Analysis {
 	defer beginPathMemo()()
-	result := analyzeAtDepth(cmd, 0)
+	result := analyzeReadings(cmd)
+	if dash, ok := asDash(cmd); ok {
+		result.merge(analyzeReadings(dash))
+	}
+	return result
+}
+
+func analyzeReadings(cmd string) Analysis {
+	work := &analysisWork{}
+	result := analyzeWithStateWork(cmd, 0, nil, work)
 	if strings.Contains(cmd, "${") {
 		// A default expansion is resolved as if its variable were unset; the
 		// literal spelling is judged too, so resolving never lowers a verdict.
@@ -122,6 +131,11 @@ func Analyze(cmd string) Analysis {
 		// can hide an effect.
 		kept := analyzeWithStateWork(cmd, 0, nil, &analysisWork{keepPositionals: true})
 		result.merge(kept)
+	}
+	// Without such an echo, the other reading is the same one. Past the token
+	// budget the command is unknown already.
+	if work.echoes && work.tokens <= maxAnalysisTokens {
+		result.merge(analyzeWithStateWork(cmd, 0, nil, &analysisWork{opaqueEcho: true}))
 	}
 	return result
 }
@@ -186,6 +200,10 @@ type analysisWork struct {
 	// keepPositionals preserves glued positional parameters ($1..$9, ${N},
 	// $@, $*) through normalization so `set --` and function calls bind them.
 	keepPositionals bool
+	// opaqueEcho resolves no echo that does more than print words, see reading.
+	opaqueEcho bool
+	// echoes is set once opaqueEcho would have made a difference.
+	echoes bool
 }
 
 // Bound static expansion independently of recursion: repeated assignments
@@ -205,6 +223,34 @@ func analyzeWithState(cmd string, depth int, inherited *shellAnalysisState) Anal
 	return analyzeWithStateWork(cmd, depth, inherited, nil)
 }
 
+// afterNothing returns what follows the redirections and the words only known
+// at run time that a command begins with.
+func afterNothing(words []string) []string {
+	for len(words) > 0 {
+		switch w := words[0]; {
+		case strings.Contains(w, "$") || strings.Contains(w, dynamicSubstToken):
+			words = words[1:]
+		case isRedirectToken(w) || strings.HasPrefix(w, "<") && strings.Trim(w, "<>&") == "":
+			words = words[min(2, len(words)):]
+		default:
+			return words
+		}
+	}
+	return nil
+}
+
+// commandLike tells whether a word could be a program, and not an operator.
+func commandLike(w string) bool {
+	return w != "" && (w[0]|0x20 >= 'a' && w[0]|0x20 <= 'z' || strings.IndexByte("/.~_", w[0]) >= 0)
+}
+
+func inheritedWork(s *shellAnalysisState) *analysisWork {
+	if s == nil {
+		return nil
+	}
+	return s.work
+}
+
 func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, sharedWork *analysisWork) Analysis {
 	var result Analysis
 	if len(cmd) > MaxCommandBytes {
@@ -222,8 +268,22 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 	if strings.ContainsRune(cmd, 0) {
 		result.add(Unknown)
 	}
-	keepPos := sharedWork != nil && sharedWork.keepPositionals || (inherited != nil && inherited.work != nil && inherited.work.keepPositionals)
-	main, subs := normalizeOpts(cmd, keepPos)
+	var as reading
+	for _, w := range []*analysisWork{sharedWork, inheritedWork(inherited)} {
+		if w != nil {
+			as.keepPositionals = as.keepPositionals || w.keepPositionals
+			as.opaqueEcho = as.opaqueEcho || w.opaqueEcho
+		}
+	}
+	work := sharedWork
+	if work == nil {
+		work = &analysisWork{}
+	}
+	if inherited != nil && inherited.work != nil {
+		work = inherited.work
+	}
+	as.echoes = &work.echoes
+	main, subs := normalizeOpts(cmd, as)
 	if hasPromptExpansion(main) || (strings.Contains(cmd, "<<") && hasPromptExpansion(stripHeredocLineContinuations(cmd))) {
 		result.add(CodeExecution)
 	}
@@ -248,13 +308,6 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 		// The shell would reject this line, but an open quote has swallowed
 		// the rest of it into one word; whatever followed cannot be judged.
 		result.add(Unknown)
-	}
-	work := sharedWork
-	if work == nil {
-		work = &analysisWork{}
-	}
-	if inherited != nil && inherited.work != nil {
-		work = inherited.work
 	}
 	work.tokens += len(tokens)
 	if work.tokens > maxAnalysisTokens {
@@ -841,8 +894,14 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 			return
 		}
 		clause = clause[k:]
-		if head := clause[0]; strings.Contains(head, "$") || strings.Contains(head, dynamicSubstToken) {
-			return
+		// A first word that comes to nothing makes the next one the program,
+		// unless that is an operator.
+		if rest := afterNothing(clause); len(rest) < len(clause) {
+			if len(rest) == 0 || !commandLike(rest[0]) {
+				return
+			}
+			result.add(Unknown)
+			clause = rest
 		}
 		if (expression || testShaped(clause)) && !testClauseRunsCommand(clause) {
 			return

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BackendStack21/odek/internal/permtest"
 	"github.com/BackendStack21/odek/internal/session"
 )
 
@@ -39,6 +40,7 @@ func TestSessionRename_SaveFailureIs5xxAndSuccessPersists(t *testing.T) {
 		t.Fatalf("rename not persisted: %+v", got)
 	}
 
+	permtest.Enforce(t)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}

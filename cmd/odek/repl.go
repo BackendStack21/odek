@@ -63,27 +63,7 @@ func replCmd(args []string) error {
 	}
 
 	// Resolve config (before session creation so Session.Sandbox is set)
-	resolved := config.LoadConfig(config.CLIFlags{
-		Model:           f.Model,
-		Thinking:        f.Thinking,
-		Sandbox:         f.Sandbox,
-		PromptCaching:   f.PromptCaching,
-		Stream:          f.Stream,
-		Compaction:      f.Compaction,
-		AnnounceBudget:  f.AnnounceBudget,
-		Planning:        f.Planning,
-		InteractionMode: f.InteractionMode,
-
-		SandboxImage:          f.SandboxImage,
-		SandboxNetwork:        f.SandboxNetwork,
-		SandboxReadonly:       f.SandboxReadonly,
-		SandboxMemory:         f.SandboxMemory,
-		SandboxCPUs:           f.SandboxCPUs,
-		SandboxPidsLimit:      f.SandboxPidsLimit,
-		SandboxNetworks:       f.SandboxNetworks,
-		SandboxComposeProject: f.SandboxComposeProject,
-		SandboxUser:           f.SandboxUser,
-	})
+	resolved := config.LoadConfig(f.config())
 	// Fail fast on a missing API key, before approval prompts, MCP server
 	// spawns or sandbox startup.
 	if err := requireAPIKey(resolved); err != nil {
@@ -592,4 +572,29 @@ func stopBackgroundJob(rt *bgRuntime, id string) {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "Job %s: %s\n", job.ID, job.Status)
+}
+
+// config returns the flags as the layer above the configuration files.
+func (f replFlags) config() config.CLIFlags {
+	return config.CLIFlags{
+		Model:           f.Model,
+		Thinking:        f.Thinking,
+		Sandbox:         f.Sandbox,
+		PromptCaching:   f.PromptCaching,
+		Stream:          f.Stream,
+		Compaction:      f.Compaction,
+		AnnounceBudget:  f.AnnounceBudget,
+		Planning:        f.Planning,
+		InteractionMode: f.InteractionMode,
+
+		SandboxImage:          f.SandboxImage,
+		SandboxNetwork:        f.SandboxNetwork,
+		SandboxReadonly:       f.SandboxReadonly,
+		SandboxMemory:         f.SandboxMemory,
+		SandboxCPUs:           f.SandboxCPUs,
+		SandboxPidsLimit:      f.SandboxPidsLimit,
+		SandboxNetworks:       f.SandboxNetworks,
+		SandboxComposeProject: f.SandboxComposeProject,
+		SandboxUser:           f.SandboxUser,
+	}
 }

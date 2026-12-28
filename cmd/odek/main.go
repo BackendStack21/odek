@@ -1356,6 +1356,8 @@ func parseReplFlags(args []string) (replFlags, error) {
 
 func printUsage() {
 	fmt.Println(`Usage:
+  odek
+  odek tui [flags]
   odek run [flags] <task>
   odek run --session [flags] <task>
   odek continue [--id <id>] [flags] <task>
@@ -1384,6 +1386,9 @@ Commands:
                        --deliver, budget caps, …). The session keeps its provider,
                        model, system prompt and sandbox posture: --model, --provider,
                        --base-url, --system, --sandbox* and --session are rejected.
+  tui                 Full-screen interface, the same as odek without arguments.
+                       Accepts the flags of repl, --id <id> to continue a session,
+                       and --no-mouse. Needs a terminal on Linux or macOS.
   repl                Interactive REPL mode (multi-turn session)
                        Accepts --model, --thinking, --sandbox, --prompt-caching /
                        --no-prompt-caching, --stream / --no-stream,
@@ -3203,12 +3208,13 @@ func claimMCPToolName(seen map[string]struct{}, server, tool, registered string)
 	return nil
 }
 
-// loadMCPTools calls approveMCPServers, which requires explicit user approval
+// loadMCPTools calls approveMCPServersWithTTY, which requires explicit user approval
 // (interactive prompt or ODEK_APPROVE_MCP=1) and persists approvals in
 // ~/.odek/mcp_approvals.json. After discovery, each advertised tool is checked
 // against built-in names and requires its own per-tool approval.
 func loadMCPTools(resolved config.ResolvedConfig, tools *[]odek.Tool) (func(), error) {
-	if err := approveMCPServers(resolved, os.Stdin, os.Stdout); err != nil {
+	promptIn, promptOut, interactive := startupPrompt()
+	if err := approveMCPServersWithTTY(resolved, promptIn, promptOut, interactive); err != nil {
 		return nil, err
 	}
 
@@ -3319,7 +3325,7 @@ func loadMCPTools(resolved config.ResolvedConfig, tools *[]odek.Tool) (func(), e
 			}
 		}
 
-		defs, err = approveMCPTools(projectDir, name, cfg, defs, os.Stdin, os.Stdout, injectionGuard, resolved.Guard)
+		defs, err = approveMCPToolsWithTTY(projectDir, name, cfg, defs, promptIn, promptOut, interactive, injectionGuard, resolved.Guard)
 		if err != nil {
 			client.Close()
 			for _, c := range cleaners {

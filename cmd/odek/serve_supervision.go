@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -48,6 +49,15 @@ func (l *serveRunLimits) resolve(base budget.Limits) (budget.Limits, error) {
 	return base, nil
 }
 
+// permissionPolicy names the configured action for every risk class.
+func permissionPolicy(resolved config.ResolvedConfig) map[string]string {
+	classes := map[string]string{}
+	for _, cls := range []danger.RiskClass{danger.Persistence, danger.UnreadExec, danger.Blocked, danger.Safe, danger.LocalWrite, danger.SystemWrite, danger.Destructive, danger.NetworkEgress, danger.NetworkUpload, danger.CodeExecution, danger.Install, danger.Unknown} {
+		classes[string(cls)] = string(resolved.Dangerous.ActionFor(cls))
+	}
+	return classes
+}
+
 func handleWorkspace(resolved config.ResolvedConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -59,11 +69,7 @@ func handleWorkspace(resolved config.ResolvedConfig) http.HandlerFunc {
 			http.Error(w, "workspace unavailable", http.StatusInternalServerError)
 			return
 		}
-		classes := map[string]string{}
-		for _, cls := range []danger.RiskClass{danger.Persistence, danger.UnreadExec, danger.Blocked, danger.Safe, danger.LocalWrite, danger.SystemWrite, danger.Destructive, danger.NetworkEgress, danger.NetworkUpload, danger.CodeExecution, danger.Install, danger.Unknown} {
-			classes[string(cls)] = string(resolved.Dangerous.ActionFor(cls))
-		}
-		writeAPIJSON(w, http.StatusOK, map[string]any{"workspace": cwd, "sandbox": resolved.Sandbox, "policy": classes, "limits": resolved.Limits, "model": resolved.Model, "features": map[string]bool{"run_limits": true, "recovery": true, "turn_settled": true, "permissions": true}})
+		writeAPIJSON(w, http.StatusOK, map[string]any{"workspace": cwd, "sandbox": resolved.Sandbox, "policy": permissionPolicy(resolved), "limits": resolved.Limits, "model": resolved.Model, "features": map[string]bool{"run_limits": true, "recovery": true, "turn_settled": true, "permissions": true}})
 	}
 }
 
@@ -190,20 +196,26 @@ func handleSchedulePreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	loc, err := time.LoadLocation(r.URL.Query().Get("timezone"))
+	next, loc, err := previewSchedule(r.URL.Query().Get("cron"), r.URL.Query().Get("timezone"))
 	if err != nil {
-		http.Error(w, "invalid timezone", http.StatusBadRequest)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	cron := r.URL.Query().Get("cron")
+	writeAPIJSON(w, http.StatusOK, map[string]any{"next": next, "timezone": loc.String()})
+}
+
+// previewSchedule returns the next three times a schedule fires.
+func previewSchedule(cron, timezone string) ([]time.Time, *time.Location, error) {
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		return nil, nil, errors.New("invalid timezone")
+	}
 	if len(cron) > 256 {
-		http.Error(w, "schedule too long", http.StatusBadRequest)
-		return
+		return nil, nil, errors.New("schedule too long")
 	}
 	expr, err := schedule.ParseInLocation(cron, loc)
 	if err != nil {
-		http.Error(w, "invalid cron schedule", http.StatusBadRequest)
-		return
+		return nil, nil, errors.New("invalid cron schedule")
 	}
 	next := []time.Time{}
 	at := time.Now()
@@ -213,12 +225,11 @@ func handleSchedulePreview(w http.ResponseWriter, r *http.Request) {
 			// Same rule as saving a schedule: a cron that never matches a
 			// real date is rejected.
 			if len(next) == 0 {
-				http.Error(w, "schedule never matches a real date", http.StatusBadRequest)
-				return
+				return nil, nil, errors.New("schedule never matches a real date")
 			}
 			break
 		}
 		next = append(next, at)
 	}
-	writeAPIJSON(w, http.StatusOK, map[string]any{"next": next, "timezone": loc.String()})
+	return next, loc, nil
 }

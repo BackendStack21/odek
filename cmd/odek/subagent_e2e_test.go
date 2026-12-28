@@ -41,6 +41,10 @@ var e2eBinary string // path to the once-built binary (stable, not per-test)
 var e2eBinDir string
 
 func TestMain(m *testing.M) {
+	// The test of the full-screen interface runs this binary as odek.
+	if os.Getenv("ODEK_TEST_AS_ODEK") == "1" {
+		os.Exit(dispatch(os.Args[1:]))
+	}
 	// the sandbox now defaults ON for CLI runs. Tests must be
 	// hermetic and machine-independent (a Docker-capable CI host must not
 	// sandbox spawned binaries while a laptop without Docker cannot), so

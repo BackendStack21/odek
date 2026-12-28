@@ -2,13 +2,15 @@ package memory
 
 import (
 	"fmt"
+	"sync"
 	"time"
 )
 
 // Buffer is a simple ring buffer for session-level turn summaries.
-// Thread-safe only if accessed from a single goroutine (the loop engine
-// owns the buffer and serializes all access).
+// It is safe for concurrent use: building the system prompt goes on for a
+// while after the run that wanted it was cancelled.
 type Buffer struct {
+	mu    sync.Mutex
 	lines []string
 	cap   int
 }
@@ -31,6 +33,8 @@ func (b *Buffer) Append(line string) {
 	if b.cap <= 0 {
 		return
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if len(b.lines) >= b.cap {
 		// Evict oldest
 		b.lines = b.lines[1:]
@@ -42,6 +46,8 @@ func (b *Buffer) Append(line string) {
 
 // Lines returns a copy of the current buffer contents (oldest first).
 func (b *Buffer) Lines() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	out := make([]string, len(b.lines))
 	copy(out, b.lines)
 	return out
@@ -49,6 +55,8 @@ func (b *Buffer) Lines() []string {
 
 // Clear removes all lines from the buffer.
 func (b *Buffer) Clear() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.lines = make([]string, 0, b.cap)
 }
 
@@ -56,7 +64,11 @@ func (b *Buffer) Clear() {
 func (b *Buffer) Cap() int { return b.cap }
 
 // Len returns the current number of lines.
-func (b *Buffer) Len() int { return len(b.lines) }
+func (b *Buffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.lines)
+}
 
 // sanitizeLine removes newlines, tabs, and trims whitespace.
 func sanitizeLine(line string) string {

@@ -12,6 +12,7 @@ package danger
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -29,7 +30,7 @@ import (
 // restarts inside such a construct and is restored when it closes.
 type lexFrame struct {
 	double bool
-	kind   byte // '$' for $( , '(' for a subshell, '`' for a backtick body, 'a' for arithmetic
+	kind   byte // '$' for $( , '(' for a subshell, '{' for ${ , '[' for $[ , 'a' for arithmetic
 	depth  int  // arithmetic only: open inner parentheses
 }
 
@@ -38,6 +39,8 @@ type shellLex struct {
 	ansi   bool // the single-quote span is an ANSI-C $'...' span (backslash escapes)
 	double bool
 	frames []lexFrame
+	unsure bool // shells do not agree on how to read what is up to here
+	glued  int  // the byte before this position is part of a word, whatever it is
 }
 
 // top reports whether the next byte is outside every quote and nested
@@ -64,15 +67,40 @@ func (l *shellLex) inArith() bool {
 
 // commentLen returns the length of the comment starting at s[i] up to (not
 // including) its newline, or 0 when s[i] does not start a comment: a `#`
-// begins one only at the start of a word outside every quote.
+// begins one only at the start of a word outside every quote. An escaped
+// separator is part of a word: the shell runs what follows `echo \ # ;`.
 func (l *shellLex) commentLen(s string, i int) int {
-	if l.single || l.double || s[i] != '#' || (i > 0 && strings.IndexByte(" \t\n;&|(", s[i-1]) < 0) {
+	if l.single || l.double || s[i] != '#' || !l.wordStart(s, i) {
 		return 0
+	}
+	if n := len(l.frames); n > 0 {
+		switch l.frames[n-1].kind {
+		case '{':
+			return 0
+		case 'a', '[':
+			// Arithmetic to one shell is a list of commands to another.
+			l.unsure = true
+			return 0
+		}
 	}
 	if j := strings.IndexByte(s[i:], '\n'); j >= 0 {
 		return j
 	}
 	return len(s) - i
+}
+
+// wordStart reports whether a word that begins at s[i], outside every quote,
+// has nothing in front of it.
+func (l *shellLex) wordStart(s string, i int) bool {
+	return i == 0 || l.glued != i && strings.IndexByte(" \t\n;&|(", s[i-1]) >= 0
+}
+
+// skipEscape notes that the escaped pair at s[i] is part of a word. Only a
+// line continuation vanishes: it leaves a word start one.
+func (l *shellLex) skipEscape(s string, i int) {
+	if s[i+1] != '\n' || !l.wordStart(s, i) {
+		l.glued = i + 2
+	}
 }
 
 // advance updates the state for the syntax element at s[i] and returns how
@@ -90,6 +118,7 @@ func (l *shellLex) advance(s string, i int) int {
 		return 1
 	}
 	if c == '\\' && i+1 < len(s) {
+		l.skipEscape(s, i)
 		return 2
 	}
 	if l.inArith() {
@@ -110,17 +139,37 @@ func (l *shellLex) advance(s string, i int) int {
 			return 1
 		}
 	}
+	brace := len(l.frames) > 0 && l.frames[len(l.frames)-1].kind == '{'
+	quoted := brace && l.frames[len(l.frames)-1].double // it is inside double quotes
 	switch c {
 	case '#':
 		if n := l.commentLen(s, i); n > 0 {
 			return n
 		}
 	case '\'':
+		if quoted {
+			l.unsure = true
+		}
 		if !l.double {
 			l.single = true
 		}
 	case '"':
+		if quoted {
+			l.unsure = true
+		}
 		l.double = !l.double
+	case '}':
+		if brace && l.double == quoted {
+			l.pop()
+		}
+	case ']':
+		if n := len(l.frames); n > 0 && l.frames[n-1].kind == '[' {
+			l.pop()
+		}
+	case ';', '&', '|', '<', '>', '\n':
+		if n := len(l.frames); n > 0 && l.frames[n-1].kind == '[' {
+			l.unsure = true
+		}
 	case '$':
 		if i+1 < len(s) {
 			switch s[i+1] {
@@ -136,10 +185,21 @@ func (l *shellLex) advance(s string, i int) int {
 				}
 				l.push('$')
 				return 2
+			case '{':
+				// The quotes around it hold inside, too.
+				double := l.double
+				l.push('{')
+				l.double = double
+				return 2
+			case '[':
+				if !l.double {
+					l.push('[')
+					return 2
+				}
 			}
 		}
 	case '(':
-		if !l.double {
+		if !l.double && !brace {
 			if i+1 < len(s) && s[i+1] == '(' {
 				l.push('a')
 				return 2
@@ -147,17 +207,63 @@ func (l *shellLex) advance(s string, i int) int {
 			l.push('(')
 		}
 	case ')':
-		if !l.double && len(l.frames) > 0 {
+		if !l.double && len(l.frames) > 0 && !brace {
 			l.pop()
 		}
 	case '`':
-		if n := len(l.frames); n > 0 && l.frames[n-1].kind == '`' {
-			l.pop()
-		} else {
-			l.push('`')
+		// The next one ends it, whatever is in between: only then does the
+		// shell read the body, as a script of its own, and so do we.
+		for j := i + 1; j < len(s); j++ {
+			switch s[j] {
+			case '\\':
+				j++
+			case '`':
+				return j + 1 - i
+			}
 		}
 	}
 	return 1
+}
+
+// readsDifferently reports whether shells do not agree on what in cmd is quoted
+// or a comment: dash runs the b of `$[a;b]`, which is arithmetic to bash.
+func readsDifferently(cmd string) bool {
+	if !strings.Contains(cmd, "${") && !strings.Contains(cmd, "$[") && !strings.Contains(cmd, "((") {
+		return false
+	}
+	var lex shellLex
+	for i := 0; i < len(cmd) && !lex.unsure; {
+		i += lex.advance(cmd, i)
+	}
+	return lex.unsure
+}
+
+// bothToFile matches the usual end of a command that sends all of its output to
+// a file.
+var bothToFile = regexp.MustCompile(`&>>?[ \t]*[A-Za-z0-9_./~-]+[ \t]*([;&|)\n]|$)`)
+
+// asDash rewrites what only bash knows to what it is to dash, which is often
+// the sh that runs a command: `a &>f b` is a command that ends with & and
+// another one, `>f b`, and in $'\' ; b' the string ends before the semicolon. It
+// reports whether there is a difference that could hide a command.
+func asDash(cmd string) (string, bool) {
+	dash := strings.ReplaceAll(cmd, "$'", "_'") // the $ is text, and so is this
+	if strings.Contains(dash, "&>") {
+		usual := bothToFile.FindAllStringIndex(dash, -1)
+		var out strings.Builder
+		for i := 0; i < len(dash); i++ {
+			for len(usual) > 0 && usual[0][0] < i {
+				usual = usual[1:]
+			}
+			if strings.HasPrefix(dash[i:], "&>") && (len(usual) == 0 || usual[0][0] != i) {
+				out.WriteString("& ")
+				continue
+			}
+			out.WriteByte(dash[i])
+		}
+		dash = out.String()
+	}
+	return dash, dash != cmd
 }
 
 // ── Line continuations ─────────────────────────────────────────────────
@@ -175,6 +281,7 @@ func joinLineContinuations(cmd string) string {
 	var lex shellLex
 	for i := 0; i < len(cmd); {
 		if cmd[i] == '\\' && i+1 < len(cmd) && cmd[i+1] == '\n' && !lex.single {
+			lex.skipEscape(cmd, i)
 			i += 2
 			continue
 		}
@@ -487,6 +594,7 @@ func findMatchingParenRec(s string, start int, budget *int, recDepth int) (int, 
 	inBacktick := false
 	var cases []caseState
 	wordStart := -1
+	glued := -1     // the escaped byte before this position is part of a word
 	wordPos := true // true when the next word is at command/separator position
 	expectCaseIn := 0
 
@@ -606,9 +714,10 @@ func findMatchingParenRec(s string, start int, budget *int, recDepth int) (int, 
 			wordStart = -1
 			markPatternToken()
 			j += 2
+			glued = j
 			continue
 		}
-		if c == '#' && wordStart < 0 && (j == start || strings.IndexByte(" \t\n;&|({", s[j-1]) >= 0) {
+		if c == '#' && wordStart < 0 && glued != j && (j == start || strings.IndexByte(" \t\n;&|({", s[j-1]) >= 0) {
 			if nl := strings.IndexByte(s[j:], '\n'); nl >= 0 {
 				j += nl + 1
 				wordPos = true

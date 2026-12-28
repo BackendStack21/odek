@@ -358,24 +358,19 @@ func bgJobFrame(n bgproc.Notice, started bool) map[string]any {
 // bgFrameEmitter emits `bg_job` frames on job transitions to every
 // connection currently bound to the owning session. Safe to call from
 // waiter goroutines: writeWSJSON serializes per connection and fast-fails
-// dead ones.
+// dead ones, and an in-process sink never blocks. A frame is built per
+// connection because a sink may keep it.
 type bgFrameEmitter struct{}
 
 func (bgFrameEmitter) BGStarted(j bgproc.Job) {
-	frame := bgJobFrame(bgproc.Notice{JobID: j.ID, SessionID: j.SessionID, Command: j.Command, Status: j.Status}, true)
 	for _, c := range wsConnsForSession(j.SessionID) {
-		if c.conn != nil {
-			writeWSJSON(c.conn, frame)
-		}
+		c.deliver(bgJobFrame(bgproc.Notice{JobID: j.ID, SessionID: j.SessionID, Command: j.Command, Status: j.Status}, true))
 	}
 }
 
 func (bgFrameEmitter) BGExited(n bgproc.Notice) {
-	frame := bgJobFrame(n, false)
 	for _, c := range wsConnsForSession(n.SessionID) {
-		if c.conn != nil {
-			writeWSJSON(c.conn, frame)
-		}
+		c.deliver(bgJobFrame(n, false))
 	}
 }
 
@@ -422,13 +417,11 @@ func (wsWakeRouter) Post(sessionID string, item wsClientMsg) bool {
 		if slot.post(item) {
 			// Tell the client the agent is waking for this session so it
 			// can render progress without polling /api/jobs.
-			if c.conn != nil {
-				writeWSJSON(c.conn, map[string]any{
-					"type":       "bg_wake",
-					"session_id": sessionID,
-					"t":          time.Now().UnixMilli(),
-				})
-			}
+			c.deliver(map[string]any{
+				"type":       "bg_wake",
+				"session_id": sessionID,
+				"t":          time.Now().UnixMilli(),
+			})
 			return true
 		}
 	}

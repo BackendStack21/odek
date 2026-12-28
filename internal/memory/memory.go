@@ -239,6 +239,7 @@ type MemoryManager struct {
 	promptCache      string
 	promptCacheValid bool
 	promptDirty      bool
+	promptChanges    uint64 // counts what made promptCache dirty
 
 	// bg tracks background memory work: per-turn atom extraction (see
 	// OnUserMessageLoop) and session-end episode/fact extraction +
@@ -1293,6 +1294,7 @@ func (m *MemoryManager) ClearBuffer() {
 func (m *MemoryManager) markPromptDirty() {
 	m.promptMu.Lock()
 	m.promptDirty = true
+	m.promptChanges++
 	m.promptMu.Unlock()
 }
 
@@ -1662,6 +1664,18 @@ func (m *MemoryManager) FormatEpisodeContext(query string) string {
 	return b.String()
 }
 
+// cachePrompt keeps a system prompt that was begun when promptChanges was
+// changes, unless the memory has changed since. A build can outlast its
+// cancelled run, and what it read may belong to a session that was left.
+func (m *MemoryManager) cachePrompt(prompt string, changes uint64) {
+	m.promptMu.Lock()
+	defer m.promptMu.Unlock()
+	if m.promptChanges != changes {
+		return
+	}
+	m.promptCache, m.promptDirty, m.promptCacheValid = prompt, false, true
+}
+
 // ── System Prompt Builder ────────────────────────────────────────────
 
 // BuildSystemPrompt returns the memory section to inject into the system
@@ -1685,6 +1699,7 @@ func (m *MemoryManager) BuildSystemPrompt() string {
 		m.promptMu.RUnlock()
 		return cached
 	}
+	changes := m.promptChanges
 	m.promptMu.RUnlock()
 
 	userFact, _ := m.facts.Read("user")
@@ -1710,11 +1725,7 @@ func (m *MemoryManager) BuildSystemPrompt() string {
 
 	if userFact == "" && envFact == "" && len(bufferLines) == 0 && extBlock.Len() == 0 {
 		// Cache the empty result as well (see the validity-flag note above).
-		m.promptMu.Lock()
-		m.promptCache = ""
-		m.promptDirty = false
-		m.promptCacheValid = true
-		m.promptMu.Unlock()
+		m.cachePrompt("", changes)
 		return ""
 	}
 
@@ -1801,12 +1812,9 @@ func (m *MemoryManager) BuildSystemPrompt() string {
 	}
 
 	b.WriteString("───────────────────────────────\n")
-	m.promptMu.Lock()
-	m.promptCache = b.String()
-	m.promptDirty = false
-	m.promptCacheValid = true
-	m.promptMu.Unlock()
-	return m.promptCache
+	prompt := b.String()
+	m.cachePrompt(prompt, changes)
+	return prompt
 }
 
 func (m *MemoryManager) formatStyleDirective() string {

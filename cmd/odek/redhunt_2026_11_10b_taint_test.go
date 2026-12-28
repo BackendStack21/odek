@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BackendStack21/odek"
+	"github.com/BackendStack21/odek/internal/permtest"
 	"github.com/BackendStack21/odek/internal/session"
 	golangws "golang.org/x/net/websocket"
 )
@@ -197,6 +198,7 @@ func TestLeaveSessionTaint_KeepsTheLeftSessionsRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	permtest.Enforce(t)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
