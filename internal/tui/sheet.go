@@ -192,12 +192,19 @@ func (s *approvalSheet) draw(u *UI, v ktui.View, focus bool) {
 	if s.Risk != "" {
 		title.PrintFit(x+2, 0, th.bad, s.Risk)
 	}
-	if n := min(s.reasons(v.W), v.H-3); n > 0 { // the command comes first
-		v.CutTop(n).Inset(2, 0).Text(th.quiet, s.Reason, 0)
+	reasonRows := min(s.reasons(v.W), max(v.H-3, 0))
+	if reasonRows > 0 { // the command comes first
+		v.CutTop(reasonRows).Inset(2, 0).Text(th.quiet, s.Reason, 0)
 	}
 
 	keys := v.CutBottom(1)
 	where := v.CutBottom(1)
+	cmdTop := u.sheetTop + 2 + reasonRows
+	cmdBottom := cmdTop + v.H
+	u.addRegion(region{x0: 5, hitX0: 3, y0: cmdTop, x1: max(u.w-1, 5), y1: cmdBottom, joinMark: '↪'})
+	if cmdTop > u.sheetTop+1 {
+		u.addRegion(region{x0: 1, hitX0: 1, y0: u.sheetTop + 1, x1: max(u.w-1, 1), y1: cmdTop})
+	}
 	s.wrap(v.W - 4)
 	s.page = v.H
 	s.top = s.within(s.top)
@@ -433,6 +440,8 @@ func (s *questionSheet) draw(u *UI, v ktui.View, focus bool) {
 	title.PrintFit(title.Print(0, 0, th.accent, "? "), 0, th.strong, "odek asks")
 	foot := v.CutBottom(1)
 	in := v.CutBottom(min(max(s.area.Lines(v.W-4), 1), 6))
+	textTop := u.sheetTop + 2
+	u.addRegion(region{x0: 3, hitX0: 1, y0: textTop, x1: max(u.w-1, 3), y1: textTop + v.H})
 	v.CutLeft(2)
 	n := s.lines(v.W + 2)
 	v.Text(th.text, s.Text, 0)
@@ -504,6 +513,7 @@ func (s *askSheet) draw(u *UI, v ktui.View, focus bool) {
 	title := v.CutTop(1)
 	title.PrintFit(title.Print(0, 0, th.accent, "! "), 0, th.strong, s.Title)
 	foot := v.CutBottom(1)
+	u.addRegion(region{x0: 3, hitX0: 1, y0: u.sheetTop + 2, x1: max(u.w-1, 3), y1: u.sheetTop + 2 + v.H})
 	v.CutLeft(2)
 	s.view.Draw(v, s.Text)
 	if !focus {
@@ -686,6 +696,39 @@ func (f *form) draw(u *UI, v ktui.View, focus bool) {
 }
 
 func (f *form) hints() string { return "" }
+
+func (f *form) mouseDown(ev ktui.Event, clicks int, drag **ktui.TextArea) bool {
+	if f.busy {
+		return false
+	}
+	for i, in := range f.inputs {
+		switch {
+		case in.Options != nil:
+		case in.Lines:
+			if in.area.Handle(ev) {
+				f.cur = i
+				*drag = &in.area
+				switch clicks {
+				case 2:
+					selectAreaWord(&in.area)
+				case 3:
+					selectAreaLine(&in.area)
+				}
+				return true
+			}
+		default:
+			if in.line.Handle(ev) {
+				f.cur = i
+				return true
+			}
+		}
+	}
+	if f.action.Word != "" && f.word.Handle(ev) {
+		f.cur = len(f.inputs)
+		return true
+	}
+	return false
+}
 
 func (f *form) handle(u *UI, ev ktui.Event) {
 	if ev.Key == ktui.KeyEsc {

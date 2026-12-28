@@ -16,6 +16,7 @@ func long(t testing.TB, items int) *driver {
 	u.now = func() time.Time { return f.clock }
 	t.Cleanup(u.Close)
 	d := &driver{f, u, ktui.NewScreen(200, 60)}
+	f.screen = d.s.String
 	d.events(ready, Opened{ID: "s", Title: "long"})
 	for i := range items / 5 {
 		d.u.Mail.Put(UserText{fmt.Sprint("prompt ", i)})

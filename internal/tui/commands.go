@@ -279,15 +279,18 @@ const helpText = `Write what you want and press **enter**. While odek works you 
 
 ## Anywhere
 
-- **ctrl+c** stops the turn, then clears the draft, then quits
+- **ctrl+c** copies selected text when nothing runs; otherwise stops the turn, clears the draft, then quits
+- **ctrl+shift+c** copies the active text selection
 - **ctrl+p** or **/** lists all commands
 - **tab** goes to a question that waits, or between composer and transcript
-- **esc** goes back and never stops anything
+- **esc** clears a selection, or goes back; never stops anything
 - **pgup**, **pgdn** or the wheel scroll the transcript
+- drag with the mouse to select text anywhere and copy it on release; double-click selects a word, triple-click selects a line
 
 ## Composer
 
 - **ctrl+j** begins a new line
+- **shift+arrows** or **ctrl+g** select text; **ctrl+c** or **ctrl+shift+c** copies it
 - **@** completes files and sessions
 - **up**, **down** go through earlier prompts
 - **/attach** sends a file along; an image, PDF or sound can also be dropped on the terminal
@@ -299,21 +302,21 @@ const helpText = `Write what you want and press **enter**. While odek works you 
 - **up**, **down** or **j**, **k** go from item to item, **[** and **]** from turn to turn
 - **enter** opens a step, **o** shows all of an item on the whole screen
 - **/** finds, **n** and **N** go on
-- **y** copies, **ctrl+s** saves to a file
+- **y** copies the selection or the current item, **ctrl+s** saves to a file
 - **g**, **G** go to the beginning and the end
 - other letters go to the composer
 
 ## Browser
 
 - **[** and **]** or **left**, **right** change the tab, **/** filters
-- **o** shows the details on the whole screen
+- **o** shows the details on the whole screen, **y** copies them
 - the line at the bottom shows what else there is
 
 ## Approvals
 
 A question cannot be answered before all of it was on the screen and the keyboard was quiet for a moment, so that nothing you type for another reason counts. **tab** goes to it, **esc** leaves it for later. It counts as denied when its time is over.
 
-Hold **shift** (**option** in some terminals) to select text with the mouse, or start with --no-mouse.
+Hold **shift** (**option** in some terminals) for the terminal's own selection, or start with --no-mouse.
 `
 
 func helpDoc() Doc { return Doc{Title: "Help", Text: helpText, Markdown: true} }

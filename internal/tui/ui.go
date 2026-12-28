@@ -24,6 +24,7 @@ const (
 type Terminal interface {
 	Post(data any)
 	Copy(text string) error
+	Screen() string
 	Suspend() error
 	Repaint()
 }
@@ -93,6 +94,11 @@ type UI struct {
 	find    ktui.Input
 	finding bool
 
+	sel          selection
+	regions      []region
+	composerRect region
+	sheetDrag    *ktui.TextArea
+
 	models   []Choice
 	pathsFor string
 	pathList []Choice
@@ -157,17 +163,30 @@ func (u *UI) fail(err error) {
 // Draw draws a frame. It never waits for anything.
 func (u *UI) Draw(v ktui.View) {
 	u.due = 0
+	if u.w != v.W || u.h != v.H {
+		u.sel.clear()
+	}
 	u.w, u.h = v.W, v.H
+	u.regions = u.regions[:0]
+	u.composerRect = region{}
 	if u.theme.base != (ktui.Style{}) {
 		v = v.Paint(u.theme.base)
 	}
+	root := v
 	v = v.Inset(1, 0)
 	target := u.target()
 	foot := v.CutBottom(1)
 	u.drawFooter(foot)
 	full := u.browser.open || u.viewer != nil
 	if !full {
-		u.composer.draw(u, v.CutBottom(u.composer.height(u, v.W)), target == &u.composer)
+		comp := v.CutBottom(u.composer.height(u, v.W))
+		compTop := v.H
+		u.composer.draw(u, comp, target == &u.composer)
+		areaTop := compTop
+		if len(u.composer.files) > 0 {
+			areaTop++
+		}
+		u.composerRect = region{x0: 1 + gutter, hitX0: 1, y0: areaTop, x1: max(u.w-1, 1+gutter), y1: compTop + comp.H}
 		if n := u.composer.popup(); n > 0 {
 			u.composer.drawPopup(u, v.CutBottom(min(n, max(v.H-1, 0))))
 			v.CutBottom(1)
@@ -197,11 +216,31 @@ func (u *UI) Draw(v ktui.View) {
 		u.browser.draw(u, v, target == &u.browser)
 	case len(u.transcript.items) == 0:
 		u.transcript.rows, u.transcript.h, u.transcriptWidth = nil, v.H, v.W
+		u.addRegion(region{x0: 1, hitX0: 1, y0: 0, x1: max(u.w-1, 1), y1: v.H})
 		u.drawWelcome(v)
 	default:
+		u.addRegion(region{x0: 1 + gutter, hitX0: 1, y0: 0, x1: max(u.w-1, 1+gutter), y1: v.H, isTranscript: true})
 		u.transcript.draw(u, v, u.focus == onTranscript && target == &u.transcript)
 	}
+	if u.sel.active {
+		u.sel.draw(root, u.term.Screen(), u.theme.mark)
+	}
 	u.schedule()
+}
+
+func (u *UI) addRegion(r region) {
+	if !r.empty() {
+		u.regions = append(u.regions, r)
+	}
+}
+
+func (u *UI) findRegion(x, y int) region {
+	for _, r := range u.regions {
+		if r.contains(x, y) {
+			return r
+		}
+	}
+	return region{x0: 1, hitX0: 0, y0: 0, x1: max(u.w-1, 1), y1: max(u.h, 1)}
 }
 
 func (u *UI) schedule() {
@@ -461,6 +500,8 @@ func (u *UI) handle(ev ktui.Event) {
 		case func():
 			d()
 		}
+	case ktui.EventResize:
+		u.sel.clear()
 	case ktui.EventKey, ktui.EventPaste, ktui.EventMouse:
 		if ev.Kind != ktui.EventMouse {
 			if u.noticeBad {
@@ -488,48 +529,58 @@ func (u *UI) input(ev ktui.Event) {
 	if a, ok := target.(*approvalSheet); ok && a.held != "" {
 		a.disarm() // whatever comes now, the answer was not a single key
 	}
+	if ev.Kind == ktui.EventMouse {
+		u.handleMouse(ev, target)
+		return
+	}
 	switch ev.Key {
+	case ktui.Ctrl | ktui.Shift | 'c':
+		if u.copySelected() {
+			return
+		}
 	case ktui.Ctrl | 'c':
+		if !u.busy && u.copySelected() {
+			return
+		}
+		u.sel.clear()
 		u.interrupt()
 		return
 	case ktui.Ctrl | 'l':
 		u.term.Repaint()
 		return
 	case ktui.Ctrl | 'z':
+		u.sel.clear()
 		if err := u.term.Suspend(); err != nil {
 			u.fail(err)
 		}
 		u.disarm(true) // whatever was typed at the shell is not an answer
 		return
 	case ktui.Ctrl | 'p':
+		u.sel.clear()
 		u.openPalette()
 		return
+	case ktui.KeyEsc:
+		if u.sel.active {
+			u.sel.clear()
+			return
+		}
+	case 'y':
+		if u.sel.active && !u.typingText(target) {
+			if a, ok := target.(*approvalSheet); ok {
+				a.disarm()
+			}
+			u.copySelected()
+			return
+		}
 	case ktui.KeyTab, ktui.Shift | ktui.KeyTab:
 		if u.form == nil && (target != &u.composer || len(u.composer.choices) == 0) {
+			u.sel.clear()
 			u.tab()
 			return
 		}
-	case ktui.WheelUp, ktui.WheelDown:
-		if target == &u.composer || target == &u.transcript {
-			d := 3
-			if ev.Key == ktui.WheelUp {
-				d = -3
-			}
-			u.transcript.scroll(u, d)
-			return
-		}
-	case ktui.MouseLeft:
-		if len(u.asks) > 0 && u.sheet() == u.asks[0] && ev.Y >= u.sheetTop && ev.Y < u.sheetEnd {
-			u.focus = onSheet // which is no answer
-			return
-		}
-		if target == &u.composer && u.composer.click(u, ev) {
-			return
-		}
-		if target == &u.composer || target == &u.transcript {
-			u.click(ev)
-			return
-		}
+	}
+	if u.sel.active {
+		u.sel.clear()
 	}
 	switch t := target.(type) {
 	case sheet:
@@ -541,8 +592,223 @@ func (u *UI) input(ev ktui.Event) {
 	case *transcript:
 		u.handleTranscript(ev)
 	case *composer:
-		if ev.Kind != ktui.EventMouse {
+		t.handle(u, ev)
+	}
+}
+
+// typingText reports whether plain letter keys currently enter text.
+func (u *UI) typingText(target any) bool {
+	switch t := target.(type) {
+	case *composer, *questionSheet, *form:
+		return true
+	case *transcript:
+		return u.finding
+	case *viewer:
+		return t.typing
+	case *browser:
+		return t.page().typing
+	case *approvalSheet:
+		return t.Typed && t.seen
+	}
+	return false
+}
+
+// copySelected copies the active screen selection or TextArea selection.
+func (u *UI) copySelected() bool {
+	if u.sel.active {
+		text := u.sel.extract(u.term.Screen())
+		u.sel.clear()
+		if text != "" {
+			u.copy(text)
+			return true
+		}
+		return false
+	}
+	if area := u.activeTextArea(); area != nil {
+		if sel := area.Selected(); sel != "" {
+			u.copy(sel)
+			area.Select(area.Pos, area.Pos)
+			return true
+		}
+	}
+	return false
+}
+
+func (u *UI) activeTextArea() *ktui.TextArea {
+	switch t := u.target().(type) {
+	case *composer:
+		return &t.area
+	case *questionSheet:
+		return &t.area
+	case *form:
+		if t.cur >= 0 && t.cur < len(t.inputs) && t.inputs[t.cur].Lines {
+			return &t.inputs[t.cur].area
+		}
+	}
+	return nil
+}
+
+const mouseMods = ktui.Shift | ktui.Alt | ktui.Ctrl
+
+func (u *UI) handleMouse(ev ktui.Event, target any) {
+	base := ev.Key &^ mouseMods
+	switch base {
+	case ktui.WheelUp, ktui.WheelDown:
+		u.sel.clear()
+		if target == &u.composer || target == &u.transcript {
+			d := 3
+			if base == ktui.WheelUp {
+				d = -3
+			}
+			u.transcript.scroll(u, d)
+			return
+		}
+		switch t := target.(type) {
+		case sheet:
 			t.handle(u, ev)
+		case *viewer:
+			t.handle(u, ev)
+		case *browser:
+			t.handle(u, ev)
+		}
+		return
+	case ktui.MouseDrag:
+		if u.composer.dragging {
+			u.sel.clicks, u.sel.clickAt = 0, time.Time{}
+			u.composer.area.Handle(ev)
+			return
+		}
+		if u.sheetDrag != nil {
+			u.sel.clicks, u.sel.clickAt = 0, time.Time{}
+			u.sheetDrag.Handle(ev)
+			return
+		}
+		if u.sel.down {
+			wasDrag := u.sel.drag
+			u.sel.extend(ev.X, ev.Y, u.term.Screen())
+			if !wasDrag && u.sel.drag && u.sel.region.isTranscript {
+				u.transcript.free = true
+			}
+		}
+		return
+	case ktui.MouseRelease:
+		if u.composer.dragging {
+			u.composer.dragging = false
+			u.composer.area.Handle(ev)
+			if sel := u.composer.area.Selected(); sel != "" {
+				u.copy(sel)
+			}
+			return
+		}
+		if u.sheetDrag != nil {
+			area := u.sheetDrag
+			u.sheetDrag = nil
+			area.Handle(ev)
+			if sel := area.Selected(); sel != "" {
+				u.copy(sel)
+			}
+			return
+		}
+		if u.sel.down {
+			u.sel.down = false
+			if u.sel.active {
+				if text := u.sel.extract(u.term.Screen()); text != "" {
+					u.copy(text)
+				} else {
+					u.sel.clear()
+				}
+			} else if fn := u.sel.pendingClick; fn != nil {
+				u.sel.pendingClick = nil
+				fn()
+			}
+		}
+		return
+	case ktui.MouseLeft:
+		u.composer.dragging = false
+		u.sheetDrag = nil
+		shift := ev.Key&ktui.Shift != 0
+		clicks := 1
+		if !shift {
+			clicks = u.sel.recordClick(ev.X, ev.Y, u.now())
+		}
+		if shift && u.sel.active && u.sel.region.contains(ev.X, ev.Y) {
+			u.sel.down = true
+			u.sel.extend(ev.X, ev.Y, u.term.Screen())
+			return
+		}
+		u.sel.clearKeepClicks()
+		// Sheet above the composer (including modal forms and approvals).
+		if s := u.sheet(); s != nil && ev.Y >= u.sheetTop && ev.Y < u.sheetEnd {
+			if u.form == nil {
+				u.focus = onSheet // which is no answer
+			}
+			if q, ok := s.(*questionSheet); ok && q.area.Handle(ev) {
+				u.sheetDrag = &q.area
+				switch clicks {
+				case 2:
+					selectAreaWord(&q.area)
+				case 3:
+					selectAreaLine(&q.area)
+				}
+				return
+			}
+			if f, ok := s.(*form); ok && f.mouseDown(ev, clicks, &u.sheetDrag) {
+				return
+			}
+			u.sel.begin(u.findRegion(ev.X, ev.Y), ev.X, ev.Y, clicks, u.term.Screen(), nil)
+			return
+		}
+		full := u.browser.open || u.viewer != nil
+		// Composer completion popup.
+		if !full && target == &u.composer && u.composer.click(u, ev) {
+			return
+		}
+		// Composer text area: click positions cursor, drag/multi-click selects.
+		if !full && u.form == nil && u.composerRect.contains(ev.X, ev.Y) {
+			if u.focus != onComposer {
+				u.focus = onComposer
+			}
+			if u.composer.area.Handle(ev) {
+				u.composer.dragging = true
+				switch clicks {
+				case 2:
+					selectAreaWord(&u.composer.area)
+				case 3:
+					selectAreaLine(&u.composer.area)
+				}
+				return
+			}
+		}
+		switch {
+		case u.viewer != nil:
+			u.sel.begin(u.findRegion(ev.X, ev.Y), ev.X, ev.Y, clicks, u.term.Screen(), nil)
+		case u.browser.open:
+			if ev.Y == u.browserTop {
+				u.browser.handle(u, ev)
+				return
+			}
+			if u.browser.side > 0 && ev.X >= u.browser.side {
+				u.sel.begin(u.findRegion(ev.X, ev.Y), ev.X, ev.Y, clicks, u.term.Screen(), nil)
+				return
+			}
+			p := u.browser.page()
+			before := p.list.Cursor
+			if p.list.Handle(ev) {
+				if p.list.Cursor != before {
+					p.skipHead(1)
+					u.sel.begin(u.findRegion(ev.X, ev.Y), ev.X, ev.Y, 1, u.term.Screen(), nil)
+					return
+				}
+				u.browser.handle(u, ktui.Event{Kind: ktui.EventKey, Key: ktui.KeyEnter})
+				return
+			}
+			u.sel.begin(u.findRegion(ev.X, ev.Y), ev.X, ev.Y, clicks, u.term.Screen(), nil)
+		default:
+			var pending func()
+			if clicks == 1 && (target == &u.composer || target == &u.transcript) {
+				pending = func() { u.click(ev) }
+			}
+			u.sel.begin(u.findRegion(ev.X, ev.Y), ev.X, ev.Y, clicks, u.term.Screen(), pending)
 		}
 	}
 }
@@ -761,13 +1027,17 @@ func (u *UI) show(id string) {
 	u.warn("this step is not part of the transcript")
 }
 
-func (u *UI) read(d Doc) { u.viewer = &viewer{doc: d, back: u.viewer} }
+func (u *UI) read(d Doc) {
+	u.sel.clear()
+	u.viewer = &viewer{doc: d, back: u.viewer}
+}
 
 func (u *UI) copy(text string) {
+	text = clean(text)
 	if text == "" {
 		return
 	}
-	if err := u.term.Copy(clean(text)); err != nil {
+	if err := u.term.Copy(text); err != nil {
 		u.fail(err)
 		return
 	}
@@ -1054,6 +1324,7 @@ func (u *UI) opened(e Opened) {
 		}
 	}
 	u.dropTurnSheets()
+	u.sel.clear()
 	u.transcript = transcript{h: u.transcript.h}
 	u.session, u.title = e.ID, e.Title
 	u.restoring = true

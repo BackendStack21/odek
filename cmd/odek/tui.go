@@ -77,7 +77,8 @@ func tuiCmd(args []string) error {
 	b := newTUIBackend(resolved, f.ID)
 	b.output = output
 	b.prefs.path = expandHome("~/.odek/tui.json")
-	ui := tui.New(b, tuiTerm{t}, b.prefs.loadFor(f.Model, f.Thinking), bell)
+	clip := newTUIClipboard()
+	ui := tui.New(b, tuiTerm{Term: t, clip: clip}, b.prefs.loadFor(f.Model, f.Thinking), bell)
 	b.put = ui.Mail.Put
 	activeSurface.Store(&agentSurface{logSurface: "tui", runtimeContext: tuiRuntimeContext, prompt: b.prompter.own})
 	diagnostics.Emit(events.Event{Type: "service_started", Data: map[string]any{"component": "tui"}})
@@ -94,6 +95,7 @@ func tuiCmd(args []string) error {
 	default:
 	}
 	ui.Close()
+	clip.wait(200 * time.Millisecond)
 	_ = t.Close()
 	output.passOn(os.NewFile(uintptr(syscall.Stderr), "stderr"))
 	b.shutdown(signals)
@@ -108,7 +110,21 @@ func tuiCmd(args []string) error {
 
 // tuiTerm is the terminal without job control by the kernel, which ends when
 // odek gives up its controlling terminal.
-type tuiTerm struct{ *ktui.Term }
+type tuiTerm struct {
+	*ktui.Term
+	clip *tuiClipboard
+}
+
+// Screen returns the text drawn in the current frame.
+func (t tuiTerm) Screen() string { return t.Term.String() }
+
+// Copy writes text via OSC 52 and, on local sessions, also to the system
+// clipboard so terminals that ignore OSC 52 still receive it.
+func (t tuiTerm) Copy(text string) error {
+	err := t.Term.Copy(text)
+	t.clip.write(text)
+	return err
+}
 
 // Suspend returns to the shell until that brings odek back to the foreground.
 // Until then it must not touch the terminal: what is typed at the shell would

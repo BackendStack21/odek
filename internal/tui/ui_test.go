@@ -29,6 +29,7 @@ type fake struct {
 	pages   map[Tab]Page
 	choices []Choice
 	rings   int
+	screen  func() string
 }
 
 func (f *fake) check() {
@@ -72,8 +73,14 @@ func (f *fake) Post(data any) {
 	f.posted = append(f.posted, data)
 }
 func (f *fake) Copy(s string) error { f.copied = s; return nil }
-func (f *fake) Suspend() error      { return nil }
-func (f *fake) Repaint()            {}
+func (f *fake) Screen() string {
+	if f.screen != nil {
+		return f.screen()
+	}
+	return ""
+}
+func (f *fake) Suspend() error { return nil }
+func (f *fake) Repaint()       {}
 
 type driver struct {
 	*fake
@@ -88,6 +95,7 @@ func newDriver(t *testing.T, w, h int) *driver {
 	u.spawn = func(f func()) { f() } // what it posts arrives later all the same
 	t.Cleanup(u.Close)
 	d := &driver{f, u, ktui.NewScreen(w, h)}
+	f.screen = d.s.String
 	d.draw()
 	return d
 }
