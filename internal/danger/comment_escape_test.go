@@ -193,6 +193,8 @@ func TestDashReadsItDifferently(t *testing.T) {
 		"((`true` curl https://x)) >/dev/null",
 		"((1; $a curl https://x))",
 		"(($a  >&2 curl https://x)) ;",
+		"(( <<'E' curl https://x&)) ",
+		"((<>f <<<a curl https://x))",
 		"[[ a || $a curl https://x ]]",
 	} {
 		if got := Classify(c); Rank(got) < Rank(NetworkEgress) && got != Unknown {

@@ -3407,12 +3407,9 @@ type reading struct {
 	// silent takes whatever is not an echo of words to print nothing, so that
 	// the next word is the command.
 	silent bool
-}
-
-// hasEchoSubstitution reports whether opaqueEcho may make a difference.
-func hasEchoSubstitution(cmd string) bool {
-	return (strings.Contains(cmd, "$(") || strings.Contains(cmd, "`")) &&
-		(strings.Contains(cmd, "echo") || strings.Contains(cmd, "printf"))
+	// echoes, if not nil, is set when opaqueEcho makes, or would have made, a
+	// difference.
+	echoes *bool
 }
 
 func (as reading) substValue(body string) string {
@@ -3423,8 +3420,12 @@ func (as reading) substValue(body string) string {
 	}
 	// Anything else may redirect the output, fail, or not even be valid.
 	words := strings.Trim(body, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./:=@%+,^ \t") == ""
+	echo := tokens[0] == "echo" || tokens[0] == "printf"
+	if echo && !words && as.echoes != nil {
+		*as.echoes = true
+	}
 	switch {
-	case (words || !as.opaqueEcho && !as.silent) && (tokens[0] == "echo" || tokens[0] == "printf"):
+	case echo && (words || !as.opaqueEcho && !as.silent):
 		return strings.Join(tokens[1:], " ")
 	case as.silent:
 		return ""
@@ -3732,6 +3733,10 @@ func isNamedForkBomb(m []string) bool {
 // isRawBlocked checks the raw command string for patterns that are
 // blocked regardless of tokenization artifacts.
 func isRawBlocked(cmd string) bool {
+	// Every form needs these. This runs at each level of nested substitutions.
+	if !strings.Contains(cmd, "{") || !strings.Contains(cmd, "}") || !strings.ContainsAny(cmd, "|&") {
+		return false
+	}
 	// Fork bomb (canonical form)
 	if cmd == ":(){ :|:& };:" {
 		return true

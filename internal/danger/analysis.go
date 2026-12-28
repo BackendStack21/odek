@@ -116,7 +116,8 @@ func Analyze(cmd string) Analysis {
 }
 
 func analyzeReadings(cmd string) Analysis {
-	result := analyzeAtDepth(cmd, 0)
+	work := &analysisWork{}
+	result := analyzeWithStateWork(cmd, 0, nil, work)
 	if strings.Contains(cmd, "${") {
 		// A default expansion is resolved as if its variable were unset; the
 		// literal spelling is judged too, so resolving never lowers a verdict.
@@ -131,7 +132,9 @@ func analyzeReadings(cmd string) Analysis {
 		kept := analyzeWithStateWork(cmd, 0, nil, &analysisWork{keepPositionals: true})
 		result.merge(kept)
 	}
-	if hasEchoSubstitution(cmd) {
+	// Without such an echo, the other reading is the same one. Past the token
+	// budget the command is unknown already.
+	if work.echoes && work.tokens <= maxAnalysisTokens {
 		result.merge(analyzeWithStateWork(cmd, 0, nil, &analysisWork{opaqueEcho: true}))
 	}
 	return result
@@ -199,6 +202,8 @@ type analysisWork struct {
 	keepPositionals bool
 	// opaqueEcho resolves no echo that does more than print words, see reading.
 	opaqueEcho bool
+	// echoes is set once opaqueEcho would have made a difference.
+	echoes bool
 }
 
 // Bound static expansion independently of recursion: repeated assignments
@@ -225,7 +230,7 @@ func afterNothing(words []string) []string {
 		switch w := words[0]; {
 		case strings.Contains(w, "$") || strings.Contains(w, dynamicSubstToken):
 			words = words[1:]
-		case isRedirectToken(w) || w == "<" || w == "<&":
+		case isRedirectToken(w) || strings.HasPrefix(w, "<") && strings.Trim(w, "<>&") == "":
 			words = words[min(2, len(words)):]
 		default:
 			return words
@@ -270,6 +275,14 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 			as.opaqueEcho = as.opaqueEcho || w.opaqueEcho
 		}
 	}
+	work := sharedWork
+	if work == nil {
+		work = &analysisWork{}
+	}
+	if inherited != nil && inherited.work != nil {
+		work = inherited.work
+	}
+	as.echoes = &work.echoes
 	main, subs := normalizeOpts(cmd, as)
 	if hasPromptExpansion(main) || (strings.Contains(cmd, "<<") && hasPromptExpansion(stripHeredocLineContinuations(cmd))) {
 		result.add(CodeExecution)
@@ -295,13 +308,6 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 		// The shell would reject this line, but an open quote has swallowed
 		// the rest of it into one word; whatever followed cannot be judged.
 		result.add(Unknown)
-	}
-	work := sharedWork
-	if work == nil {
-		work = &analysisWork{}
-	}
-	if inherited != nil && inherited.work != nil {
-		work = inherited.work
 	}
 	work.tokens += len(tokens)
 	if work.tokens > maxAnalysisTokens {
