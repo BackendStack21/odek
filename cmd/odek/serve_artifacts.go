@@ -261,17 +261,29 @@ func (e *uploadError) Error() string { return e.msg }
 
 // storeUpload keeps a private copy of a media file for a session, and creates
 // one with that title if sess is nil.
+const (
+	maxUploadName           = 200
+	maxTotalAttachmentBytes = 10 << 20 // of a prompt
+)
+
+// uploadSuffix has the media that may be stored, by the type that their bytes
+// show, with the ending of the stored file.
+var uploadSuffix = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "audio/mpeg": ".mp3", "audio/wave": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg", "application/ogg": ".ogg", "application/pdf": ".pdf"}
+
+func uploadMedia(data []byte) string {
+	return strings.Split(http.DetectContentType(data), ";")[0]
+}
+
 func storeUpload(store *session.Store, sess *session.Session, resolved config.ResolvedConfig, workspace, title, name string, data []byte) (*storedUpload, error) {
 	name = filepath.Base(name)
-	if name == "" || name == "." || len(name) > 200 {
+	if name == "" || name == "." || len(name) > maxUploadName {
 		return nil, &uploadError{http.StatusBadRequest, "invalid filename"}
 	}
 	// MIME is inspected from bytes. Store only passive media/document types;
 	// executable formats and HTML cannot be introduced as media attachments.
-	media := strings.Split(http.DetectContentType(data), ";")[0]
-	switch media {
-	case "image/png", "image/jpeg", "image/gif", "image/webp", "audio/mpeg", "audio/wave", "audio/x-wav", "audio/ogg", "application/ogg", "application/pdf":
-	default:
+	media := uploadMedia(data)
+	suffix, ok := uploadSuffix[media]
+	if !ok {
 		return nil, &uploadError{http.StatusUnsupportedMediaType, "unsupported binary attachment type"}
 	}
 	uploadStored := false
@@ -304,7 +316,6 @@ func storeUpload(store *session.Store, sess *session.Session, resolved config.Re
 		return nil, &uploadError{http.StatusServiceUnavailable, "upload retention cleanup failed"}
 	}
 	id := newTurnID()
-	suffix := map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "audio/mpeg": ".mp3", "audio/wave": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg", "application/ogg": ".ogg", "application/pdf": ".pdf"}[media]
 	rel := filepath.Join(".odek-artifacts", "uploads", sess.ID, id+suffix)
 	root, err := openUploadRoot(workspace, true)
 	if err != nil {

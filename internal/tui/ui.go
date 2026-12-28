@@ -446,6 +446,7 @@ func (u *UI) Handle(ev ktui.Event) bool {
 	if u.finding && u.target() != any(&u.transcript) {
 		u.finding = false // the keys go elsewhere now
 	}
+	u.disarm(false)
 	return !u.quit
 }
 
@@ -471,6 +472,17 @@ func (u *UI) handle(ev ktui.Event) {
 	}
 }
 
+// disarm lets the quiet time of the approvals begin again: of all, or of those
+// that the operator does not see with the keyboard on them.
+func (u *UI) disarm(all bool) {
+	target := u.target()
+	for _, s := range u.asks {
+		if a, ok := s.(*approvalSheet); ok && (all || target != any(a) || u.sheet() != s) {
+			a.disarm()
+		}
+	}
+}
+
 func (u *UI) input(ev ktui.Event) {
 	target := u.target()
 	if a, ok := target.(*approvalSheet); ok && a.held != "" {
@@ -487,12 +499,7 @@ func (u *UI) input(ev ktui.Event) {
 		if err := u.term.Suspend(); err != nil {
 			u.fail(err)
 		}
-		// Whatever was typed at the shell is not an answer.
-		for _, s := range u.asks {
-			if a, ok := s.(*approvalSheet); ok {
-				a.disarm()
-			}
-		}
+		u.disarm(true) // whatever was typed at the shell is not an answer
 		return
 	case ktui.Ctrl | 'p':
 		u.openPalette()
@@ -1318,6 +1325,8 @@ func (u *UI) readItem(it *item) {
 	u.read(Doc{Title: cmp.Or(title, it.title), Text: it.text(), Markdown: it.kind == answer || it.kind == draft})
 	if u.find.Text != "" {
 		u.viewer.find.Set(u.find.Text)
+		u.viewer.drawText(u, ktui.View{W: u.w - 2}) // what Markdown shows is known only then
+		u.viewer.search()
 	}
 }
 

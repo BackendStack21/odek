@@ -707,7 +707,7 @@ func serveCmd(args []string) error {
 	defer maintCancel()
 	startStorageMaintenance(maintCtx, resolved)
 	workspace, _ := os.Getwd()
-	startServeRetention(maintCtx, store, workspace, bgMgr)
+	startServeRetention(maintCtx, store, workspace, func() *bgproc.Manager { return bgMgr })
 
 	return serveOnListener(listener, mux)
 }
@@ -768,7 +768,7 @@ func newServeMux(d serveMuxDeps) *http.ServeMux {
 		}))))
 	}
 	workspace, _ := os.Getwd()
-	wireServeSessionCleanup(store, d.BGManager, workspace)
+	wireServeSessionCleanup(store, func() *bgproc.Manager { return d.BGManager }, workspace)
 	mux.Handle("/api/uploads", apiAuth(handleBrowserUpload(store, resolved, workspace)))
 	mux.Handle("/api/artifacts", apiAuth(handleBrowserArtifacts(store, &browserArtifacts)))
 	mux.Handle("/api/artifacts/", apiAuth(handleBrowserArtifacts(store, &browserArtifacts)))
@@ -2648,7 +2648,6 @@ func handlePrompt(
 	// mistaken for system instructions.
 	if len(msg.Attachments) > 0 {
 		const maxAttachmentBytes = 5 * 1024 * 1024
-		const maxTotalAttachmentBytes = 10 * 1024 * 1024
 		var total int
 		var wrapped []string
 		for _, att := range msg.Attachments {
@@ -2733,7 +2732,7 @@ func handlePrompt(
 		newSess, err := store.Create(
 			[]session.Message{{Role: "system", Content: ""}},
 			resolved.Model,
-			shorten(redact.RedactSecrets(prompt), 60), // redact before the cut: a truncated key is too short for the save-time redaction patterns
+			sessionTitle(prompt),
 		)
 		if err != nil {
 			sendError(send, "failed to create session: "+err.Error())
@@ -4697,3 +4696,7 @@ func (b *serveAuditBinder) bind(id string, turn int) {
 		_ = b.store.RecordIngest(id, turn, fmt.Sprintf("audit:dropped_ingests:%d", dropped), "")
 	}
 }
+
+// sessionTitle is what a session is called after its first prompt. Secrets go
+// before the cut: a truncated key is too short to be recognised later.
+func sessionTitle(prompt string) string { return shorten(redact.RedactSecrets(prompt), 60) }

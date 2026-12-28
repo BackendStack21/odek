@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/BackendStack21/odek/internal/tui"
 )
@@ -19,13 +20,16 @@ type tuiPrompter struct {
 
 	mu   sync.Mutex
 	text bytes.Buffer
-	rest []byte // of an answer
-	n    int
+	rest []byte        // of an answer
+	n    *atomic.Int64 // counts the questions of all of them
 }
 
 func newTUIPrompter(ctx context.Context, put func(ev any)) *tuiPrompter {
-	return &tuiPrompter{ctx: ctx, put: put}
+	return &tuiPrompter{ctx: ctx, put: put, n: new(atomic.Int64)}
 }
+
+// own returns another one for somebody who may ask at the same time.
+func (p *tuiPrompter) own() io.ReadWriter { return &tuiPrompter{ctx: p.ctx, put: p.put, n: p.n} }
 
 // Write implements io.Writer.
 func (p *tuiPrompter) Write(b []byte) (int, error) {
@@ -42,7 +46,7 @@ func (p *tuiPrompter) Read(b []byte) (int, error) {
 	if len(p.rest) == 0 {
 		text := strings.TrimSpace(p.text.String())
 		p.text.Reset()
-		p.n++
+		id := "startup-" + strconv.FormatInt(p.n.Add(1), 10)
 		// The interface has its own way to tell what can be answered.
 		trust := ""
 		if i := strings.LastIndex(text, "Approve? ["); i >= 0 {
@@ -57,7 +61,7 @@ func (p *tuiPrompter) Read(b []byte) (int, error) {
 		}
 		answer := make(chan string, 1)
 		p.put(tui.Approval{
-			ID: "startup-" + strconv.Itoa(p.n), Title: "Before odek starts",
+			ID: id, Title: "Before odek starts",
 			Reason:  reason,
 			Command: strings.TrimSpace(text), Where: "in this project",
 			AllowTrust: trust != "", Trust: trust, Keep: true, Typed: cut,
@@ -70,7 +74,7 @@ func (p *tuiPrompter) Read(b []byte) (int, error) {
 		})
 		select {
 		case action := <-answer:
-			p.put(tui.Gone{ID: "startup-" + strconv.Itoa(p.n)})
+			p.put(tui.Gone{ID: id})
 			p.rest = []byte("n\n")
 			switch action {
 			case "approve":

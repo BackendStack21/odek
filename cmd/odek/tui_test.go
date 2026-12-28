@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -217,11 +218,11 @@ func waitID(w any) string {
 	return ""
 }
 
-func (c *tuiClient) prompt(text string) {
+func (c *tuiClient) prompt(text string, files ...tui.Attachment) {
 	c.mu.Lock()
 	c.busy = true
 	c.mu.Unlock()
-	c.b.Prompt(tui.Prompt{Text: text})
+	c.b.Prompt(tui.Prompt{Text: text, Attachments: files})
 }
 
 func (c *tuiClient) open(id string) {
@@ -346,7 +347,7 @@ func startTUI(t testing.TB, resume string, edit func(*config.ResolvedConfig)) *t
 	b.output = &tuiOutput{}
 	c := &tuiClient{t: t, b: b, marks: map[string]string{}}
 	b.put = c.put
-	activeSurface.Store(&agentSurface{logSurface: "tui", runtimeContext: tuiRuntimeContext, prompt: b.prompter})
+	activeSurface.Store(&agentSurface{logSurface: "tui", runtimeContext: tuiRuntimeContext, prompt: b.prompter.own})
 	t.Cleanup(func() {
 		activeSurface.Store(nil)
 		openServeRunAdmission() // which quitting ends for the whole process
@@ -370,11 +371,18 @@ func TestTUIShutdownIsNotCutShort(t *testing.T) {
 		b.shutdown(signals)
 	}()
 	signals <- os.Interrupt
-	signals <- os.Interrupt
+	signals <- syscall.SIGTERM
+	signals <- syscall.SIGHUP
 	select {
 	case <-left:
 		t.Fatal("it left at once")
 	case <-time.After(900 * time.Millisecond):
+	}
+	signals <- syscall.SIGHUP // nobody is there who would press ctrl+c
+	select {
+	case <-left:
+		t.Fatal("it left because the terminal is gone")
+	case <-time.After(100 * time.Millisecond):
 	}
 	signals <- os.Interrupt
 	select {

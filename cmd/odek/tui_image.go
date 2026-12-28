@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -182,7 +183,10 @@ func (g grabber) run(ctx context.Context) ([]byte, error) {
 		args[i] = file
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	// What the program has started may hold on to its output.
+	// What the program has started, such as slurp, must not outlive it, and may
+	// hold on to its output.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
 	out := cappedBuffer{left: 2*maxTUIImage + 100}
 	cmd.Stdout = &out

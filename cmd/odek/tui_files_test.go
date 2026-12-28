@@ -321,7 +321,7 @@ func TestTUIBackendProjectCannotLeaveSandbox(t *testing.T) {
 				c.events = append(c.events, ev)
 				c.mu.Unlock()
 			}
-			activeSurface.Store(&agentSurface{logSurface: "tui", runtimeContext: tuiRuntimeContext, prompt: b.prompter})
+			activeSurface.Store(&agentSurface{logSurface: "tui", runtimeContext: tuiRuntimeContext, prompt: b.prompter.own})
 			defer activeSurface.Store(nil)
 			go b.run()
 			select {

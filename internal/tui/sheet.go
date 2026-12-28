@@ -20,13 +20,14 @@ type sheet interface {
 }
 
 // What makes an approval count. It has to be about what the operator has
-// read, so the sheet is armed only after it was on the screen with its last
-// line in sight, had the keyboard, and got no key for a while: a key that was
+// read, so the sheet is armed only after all of its lines were on the screen,
+// it had the keyboard, and got no key for a while: a key that was
 // meant for something else cannot be an answer, and neither can text that is
 // pasted or typed by a program.
 const (
 	armAfter    = 750 * time.Millisecond
 	armFriction = 1500 * time.Millisecond
+	minSheet    = 40                     // columns, for all that has to be said
 	holdFor     = 40 * time.Millisecond  // keys that come together are no answer
 	typeAtLeast = 300 * time.Millisecond // and nobody types a word faster
 )
@@ -73,7 +74,9 @@ type approvalSheet struct {
 	Approval
 	calm
 	deadline time.Time
-	seen     bool // the last line was on screen
+	seen     bool // all lines were on the screen
+	read     int  // that many were, without a gap
+	page     int  // how many fit
 	size     [2]int
 	text     string
 	lines    []commandLine
@@ -166,7 +169,7 @@ func (s *approvalSheet) height(u *UI, w int) int {
 func (s *approvalSheet) draw(u *UI, v ktui.View, focus bool) {
 	th, now := u.theme, u.now()
 	if size := [2]int{v.W, v.H}; size != s.size {
-		s.size, s.seen = size, false
+		s.size, s.seen, s.read = size, false, 0
 		s.disarm()
 	}
 	if !focus {
@@ -196,9 +199,14 @@ func (s *approvalSheet) draw(u *UI, v ktui.View, focus bool) {
 	keys := v.CutBottom(1)
 	where := v.CutBottom(1)
 	s.wrap(v.W - 4)
-	s.top = max(min(s.top, len(s.lines)-v.H), 0)
+	s.page = v.H
+	s.top = s.within(s.top)
 	end := v.H > 0 && s.top+v.H >= len(s.lines)
-	s.seen = s.seen || end
+	fits := v.W >= minSheet
+	if fits && v.H > 0 {
+		s.read = max(s.read, s.top+v.H)
+		s.seen = s.read >= len(s.lines)
+	}
 	if s.seen && focus {
 		s.begin(u)
 	}
@@ -233,6 +241,9 @@ func (s *approvalSheet) draw(u *UI, v ktui.View, focus bool) {
 	keys.CutLeft(2)
 	st := th.quiet
 	switch {
+	case !fits:
+		keys.PrintFit(0, 0, th.accent, "too narrow to decide")
+		return
 	case !focus:
 		keys.PrintFit(0, 0, th.accent, "tab to decide")
 		return
@@ -337,14 +348,25 @@ func (s *approvalSheet) scroll(k ktui.Key) {
 	case ktui.KeyDown, ktui.WheelDown:
 		s.top++
 	case ktui.KeyPgUp:
-		s.top -= 10
+		s.top -= max(s.page-1, 1)
 	case ktui.KeyPgDn, ' ':
-		s.top += 10
+		s.top += max(s.page-1, 1)
 	case ktui.KeyHome:
 		s.top = 0
 	case ktui.KeyEnd:
 		s.top = len(s.lines)
 	}
+	s.top = s.within(s.top)
+}
+
+// within limits a position to where the text ends, and until all of it was on
+// the screen to where the next lines are new: no key skips any.
+func (s *approvalSheet) within(top int) int {
+	top = min(top, len(s.lines)-s.page)
+	if !s.seen {
+		top = min(top, s.read)
+	}
+	return max(top, 0)
 }
 
 // settleApproval gives the answer, once, and goes on to the next question.

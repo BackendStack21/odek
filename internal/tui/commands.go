@@ -208,6 +208,9 @@ func (u *UI) retry() {
 // is in the way goes to the history.
 func (u *UI) compose(text string, resume *Recovery) {
 	u.browser.open, u.viewer, u.focus = false, nil, onComposer
+	if u.palette {
+		u.closePalette()
+	}
 	if old := strings.TrimSpace(u.composer.area.Text); old != "" && old != text {
 		u.remember(old)
 		u.say("your draft is in the history, one key up")

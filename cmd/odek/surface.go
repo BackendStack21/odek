@@ -23,7 +23,8 @@ type agentSurface struct {
 	runtimeContext func(sandboxed bool) string
 	// prompt asks the startup questions (project sandbox, MCP servers and
 	// tools): a question is written to it, one line of answer is read back.
-	prompt io.ReadWriter
+	// Several agents may ask at the same time, so each gets one of its own.
+	prompt func() io.ReadWriter
 }
 
 var activeSurface atomic.Pointer[agentSurface]
@@ -56,7 +57,8 @@ func surfaceLogName() string {
 // is somebody to answer them.
 func startupPrompt() (in io.Reader, out io.Writer, interactive bool) {
 	if s := activeSurface.Load(); s != nil {
-		return s.prompt, s.prompt, true
+		p := s.prompt()
+		return p, p, true
 	}
 	return os.Stdin, os.Stdout, term.IsTerminal(int(os.Stdin.Fd()))
 }

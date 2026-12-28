@@ -79,7 +79,7 @@ func tuiCmd(args []string) error {
 	b.prefs.path = expandHome("~/.odek/tui.json")
 	ui := tui.New(b, tuiTerm{t}, b.prefs.loadFor(f.Model, f.Thinking), bell)
 	b.put = ui.Mail.Put
-	activeSurface.Store(&agentSurface{logSurface: "tui", runtimeContext: tuiRuntimeContext, prompt: b.prompter})
+	activeSurface.Store(&agentSurface{logSurface: "tui", runtimeContext: tuiRuntimeContext, prompt: b.prompter.own})
 	diagnostics.Emit(events.Event{Type: "service_started", Data: map[string]any{"component": "tui"}})
 	defer diagnostics.Emit(events.Event{Type: "service_stopped", Data: map[string]any{"component": "tui"}})
 	go b.run()

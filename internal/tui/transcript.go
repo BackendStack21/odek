@@ -48,6 +48,7 @@ type item struct {
 	md    ktui.Markdown // of an answer
 	plain ktui.Viewport // of anything else
 	shown string        // the part of src that was laid out last
+	whole bool          // shown is all of src, which will not grow
 	next  time.Time     // when to do that again
 	log   []string
 	tint  tint
@@ -154,10 +155,8 @@ func (t *transcript) scroll(u *UI, d int) {
 		t.skip -= h
 		t.top++
 	}
-	if d > 0 {
-		if top, skip := t.bottom(u, w, t.h); t.top > top || t.top == top && t.skip >= skip {
-			t.end()
-		}
+	if top, skip := t.bottom(u, w, t.h); t.top > top || t.top == top && t.skip >= skip {
+		t.end() // also when there is nothing to scroll
 	}
 }
 
@@ -467,8 +466,8 @@ func (it *item) body(u *UI, v ktui.View, skip int) int {
 	if step {
 		v.CutLeft(gutter)
 	}
-	if it.live || it.shown == "" {
-		it.shown = it.text()
+	if it.live || !it.whole {
+		it.shown, it.whole = it.text(), !it.live
 	}
 	it.plain.Draw(ktui.View{W: v.W}, it.shown)
 	total := it.plain.Lines()
@@ -502,6 +501,12 @@ func seconds(d time.Duration) string {
 	if d < time.Minute {
 		return strconv.Itoa(int(d/time.Second)) + "s"
 	}
-	d = d.Truncate(time.Second)
-	return strings.TrimSuffix(d.String(), "0s")
+	s := d.Truncate(time.Second).String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }

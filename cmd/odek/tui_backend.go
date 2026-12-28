@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	ktui "github.com/BackendStack21/kTerminalUI"
@@ -299,14 +300,15 @@ func (b *tuiBackend) prepare() error {
 		bg:        newServeBGManager(resolved),
 	}
 	setServeBGManager(env.bg)
-	wireServeSessionCleanup(store, env.bg, cwd)
+	jobs := func() *bgproc.Manager { return b.env.Load().bg } // see useHost
+	wireServeSessionCleanup(store, jobs, cwd)
 	openServeRunAdmission()
 	b.env.Store(env)
 	if recent, err := store.List(1); err == nil && len(recent) > 0 && b.resume == "" {
 		b.put(tui.Last{ID: recent[0].ID, Title: recent[0].Task})
 	}
 	startStorageMaintenance(b.ctx, resolved)
-	go startServeRetention(b.ctx, store, cwd, env.bg)
+	go startServeRetention(b.ctx, store, cwd, jobs)
 	return nil
 }
 
@@ -508,6 +510,7 @@ func (b *tuiBackend) prompt(ctx context.Context, p tui.Prompt) {
 	if p.Recovery != nil {
 		msg.RecoveryRevision, msg.RecoveryGeneration = &p.Recovery.Revision, p.Recovery.Generation
 	}
+	b.promptOfTurn = p.Text
 	if err := b.addAttachments(&msg, p.Attachments); err != nil {
 		b.refuse(err.Error())
 		return
@@ -516,7 +519,6 @@ func (b *tuiBackend) prompt(ctx context.Context, p tui.Prompt) {
 		msg.SessionID, msg.AuthToken = b.conv.sess.ID, b.conv.sess.AuthToken
 	}
 	b.addReferences(&msg)
-	b.promptOfTurn = p.Text
 	accept := func() {
 		if msg.Model != "" && msg.Model != b.live.Model {
 			b.live.Model = msg.Model
@@ -536,23 +538,32 @@ func (b *tuiBackend) prompt(ctx context.Context, p tui.Prompt) {
 
 // addAttachments moves what the interface has read into the message.
 func (b *tuiBackend) addAttachments(msg *wsClientMsg, files []tui.Attachment) error {
-	env := b.env.Load()
+	env, total := b.env.Load(), 0
+	// What is refused has to be refused before the first upload, which begins
+	// a session.
 	for _, f := range files {
 		file, ok := f.Data.(*tuiFile)
 		if !ok {
 			return fmt.Errorf("%s: not a file", f.Name)
 		}
+		if total += len(file.data); total > maxTotalAttachmentBytes {
+			return errors.New("the attachments may have up to " + byteCount(maxTotalAttachmentBytes) + " in total")
+		}
+	}
+	for _, f := range files {
+		file := f.Data.(*tuiFile)
 		if !file.media {
 			msg.Attachments = append(msg.Attachments, wsAttachment{Name: f.Name, Content: string(file.data)})
 			continue
 		}
-		stored, err := storeUpload(env.store, b.conv.sess, b.live, env.workspace, cmp.Or(msg.Content, f.Name), f.Name, file.data)
+		stored, err := storeUpload(env.store, b.conv.sess, b.live, env.workspace, cmp.Or(sessionTitle(msg.Content), f.Name), f.Name, file.data)
 		if err != nil {
 			return fmt.Errorf("%s: %w", f.Name, err)
 		}
 		if b.conv.sess == nil {
 			b.conv.attach(stored.sess)
 			b.info.setLive(stored.sess.ID, true)
+			b.frame(map[string]any{"type": "session", "session_id": stored.sess.ID})
 		}
 		msg.Attachments = append(msg.Attachments, wsAttachment{Name: stored.name, UploadID: stored.id})
 	}
@@ -669,7 +680,9 @@ func (b *tuiBackend) shutdown(signals <-chan os.Signal) {
 			offered = true
 			fmt.Fprintln(os.Stderr, "odek: cleaning up, ctrl+c to leave at once")
 		case s := <-signals:
-			if s == os.Interrupt && !offered {
+			// A closed terminal sends several, one from the kernel and one from
+			// the shell, and nobody waits there.
+			if s == syscall.SIGHUP || !offered {
 				continue
 			}
 			fmt.Fprintln(os.Stderr, "odek: left before everything was cleaned up")

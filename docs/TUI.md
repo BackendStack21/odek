@@ -55,7 +55,7 @@ It runs the agent in its own process. There is no server, no port, no token and 
 | | `@` | completes files and sessions |
 | | `up` `down` | go through earlier prompts |
 | | `ctrl+v` | attaches the image in the clipboard |
-| | `ctrl+o`, `ctrl+r` | show the attachments, take back the last one |
+| | `ctrl+o`, `ctrl+r` | show the last attachment, take it back |
 | transcript | `up` `down`, `j` `k` | go from item to item |
 | | `[` `]` | go from turn to turn |
 | | `enter`, `o` | open a step here, or on the whole screen |
@@ -79,7 +79,7 @@ Hold `shift` (`option` in some terminals) to select text with the mouse, or star
 | `/memory`, `/skills`, `/schedules` | what odek remembers, skills to review, scheduled tasks |
 | `/system`, `/tools`, `/runs`, `/events`, `/config`, `/stats`, `/maintenance` | the process, its tools and MCP servers, usage, old records |
 | `/find`, `/copy`, `/export` | the transcript |
-| `/settings`, `/theme`, `/notify` | preferences, kept in `~/.odek/tui.json` |
+| `/settings`, `/theme`, `/notify` | preferences, kept in `~/.odek/tui.json` with the last 200 prompts and the drafts you cleared (credentials that odek recognises are redacted) |
 | `/help`, `/quit` | |
 
 Themes: `terminal` (the colours of the terminal, default), `dark`, `light`, `mono`. Nothing is told by colour alone.
@@ -89,7 +89,7 @@ Themes: `terminal` (the colours of the terminal, default), `dark`, `light`, `mon
 - `@path` in a prompt refers to a file of the project, `@sess:id` to a session.
 - `/attach path` sends any file along; dropping a file on the terminal does the same for images, PDFs and audio.
 - `ctrl+v` or `/paste` takes the image in the clipboard, `/screenshot` lets you select a part of the screen. macOS needs nothing for that. Linux needs `wl-paste` or `xclip` for the clipboard and one of `grim` with `slurp`, `gnome-screenshot`, `spectacle`, `maim` or `import` for screenshots.
-- `ctrl+o` shows what is attached, images included.
+- `ctrl+o` shows the last attachment, images included.
 
 A file may have 5 MiB, a prompt 10 MiB in total. Larger images are made smaller. Files that usually hold credentials are refused, and so are symbolic links. The content reaches the model as untrusted, like any other file.
 
@@ -97,7 +97,7 @@ Over SSH, the clipboard and the screen are those of the remote computer. `/copy`
 
 ## Approvals
 
-What needs approval is shown whole, however long it is; `↓ more` tells that there is something to scroll to, and nothing can be approved before the end was on the screen. The keyboard must also have been quiet for a moment, so that a letter you were typing never counts as an answer. `esc` leaves the question for later, and it is denied when its time is over.
+What needs approval is shown whole, however long it is; `↓ more` tells that there is something to scroll to, and nothing can be approved before all of it was on the screen. No key skips a line of it. The keyboard must also have been quiet for a moment, so that a letter you were typing never counts as an answer. `esc` leaves the question for later, and it is denied when its time is over.
 
 After several approvals in a row, and for destructive or unrecognised commands, the word `approve` has to be typed. **Trust** lasts for the class of risk and this session.
 

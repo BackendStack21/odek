@@ -279,11 +279,11 @@ func deleteBrowserSession(workspace, sid string) error {
 	return nil
 }
 
-func wireServeSessionCleanup(store *session.Store, mgr *bgproc.Manager, workspace string) {
+func wireServeSessionCleanup(store *session.Store, jobs func() *bgproc.Manager, workspace string) {
 	previous := store.OnDelete
 	store.OnDelete = func(sid string) {
 		cancelPrompt(sid)
-		if mgr != nil {
+		if mgr := jobs(); mgr != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			err := mgr.DeleteSession(ctx, sid)
 			cancel()
@@ -314,10 +314,10 @@ func sweepDeletedJobSessions(ctx context.Context, store *session.Store, mgr *bgp
 	}
 }
 
-func startServeRetention(ctx context.Context, store *session.Store, workspace string, mgr *bgproc.Manager) {
+func startServeRetention(ctx context.Context, store *session.Store, workspace string, jobs func() *bgproc.Manager) {
 	sweep := func() {
 		drainCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		sweepDeletedJobSessions(drainCtx, store, mgr)
+		sweepDeletedJobSessions(drainCtx, store, jobs())
 		cancel()
 		if err := sweepBrowserUploads(store, workspace, time.Now()); err != nil {
 			fmt.Fprintf(os.Stderr, "odek: upload retention: %v\n", err)

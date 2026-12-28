@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BackendStack21/odek/internal/bgproc"
 	"github.com/BackendStack21/odek/internal/danger"
 	"github.com/BackendStack21/odek/internal/resource"
 	"github.com/BackendStack21/odek/internal/session"
@@ -152,7 +153,7 @@ func TestRED_ServeDeleteMidTurnResurrectsAuditLog(t *testing.T) {
 	defer envCleanup()
 
 	store := newTestSessionStore(t)
-	wireServeSessionCleanup(store, nil, t.TempDir()) // production OnDelete: cancels the live prompt
+	wireServeSessionCleanup(store, func() *bgproc.Manager { return nil }, t.TempDir()) // production OnDelete: cancels the live prompt
 	ln, mux := buildServeMuxPromptAll(t, store)
 	defer startServeTest(t, ln, mux)()
 	waitForHTTP(t, ln.Addr().String())

@@ -15,6 +15,7 @@ const wide = 100
 // browser shows the records of odek: a page per tab, which is a list of rows,
 // and the details of the one at the cursor.
 type browser struct {
+	side  int // the column where the details begin, 0 if they are not beside the list
 	open  bool
 	tab   Tab
 	pages [tabs]*pageView
@@ -100,14 +101,19 @@ func (b *browser) load(u *UI) {
 // set replaces the rows. The cursor stays on the one it is on.
 func (p *pageView) set(page Page) {
 	key, at := p.want, p.list.Cursor
-	if key == "" {
-		if r := p.row(); r != nil {
-			key = r.Key
-		}
+	here := ""
+	if r := p.row(); r != nil {
+		here = r.Key
 	}
 	p.page = page
 	p.old = true
-	if !p.sift(key) && p.want == "" && at > 0 {
+	if key != "" && p.sift(key) {
+		return
+	}
+	if !p.stale {
+		p.want = "" // it is not there, and moves nobody later
+	}
+	if !p.sift(here) && at > 0 {
 		// The row is gone, so go on with what is in its place.
 		p.list.Cursor = max(min(at, len(p.hits)-1), 0)
 		p.skipHead(1)
@@ -212,7 +218,9 @@ func (b *browser) draw(u *UI, v ktui.View, focus bool) {
 		}
 	}
 	list := v
+	b.side = 0
 	if v.W >= wide {
+		b.side = v.W*2/5 + 1 // the margin of the screen counts
 		list = v.CutLeft(v.W * 2 / 5)
 		v.CutLeft(2)
 		b.drawDetail(u, v)
@@ -378,7 +386,7 @@ func (b *browser) handle(u *UI, ev ktui.Event) {
 			}
 			return
 		}
-		if ev.X > u.w*2/5 && u.w >= wide {
+		if b.side > 0 && ev.X >= b.side {
 			p.view.port().Handle(ev)
 			return
 		}
@@ -421,7 +429,7 @@ func (b *browser) handle(u *UI, ev ktui.Event) {
 			u.readDetail(r.Detail)
 		}
 	case ktui.KeyPgUp, ktui.KeyPgDn:
-		if u.w >= wide && p.have {
+		if b.side > 0 && p.have {
 			p.view.port().Handle(ev)
 			return
 		}

@@ -97,6 +97,15 @@ func newAttachment(ctx context.Context, name string, data []byte) (tui.Attachmen
 	if len(data) > maxTUIFile {
 		return tui.Attachment{}, errors.New("files may have up to " + byteCount(maxTUIFile))
 	}
+	if file.media {
+		if uploadSuffix[uploadMedia(data)] == "" {
+			return tui.Attachment{}, errors.New("this kind of file is not supported: " + kind)
+		}
+		if ext := filepath.Ext(name); len(name) > maxUploadName {
+			ext = ext[:min(len(ext), 10)]
+			name = strings.ToValidUTF8(name[:maxUploadName-len(ext)], "") + strings.ToValidUTF8(ext, "")
+		}
+	}
 	file.data = data
 	return tui.Attachment{Name: name, Size: len(data), Data: file, Detail: func(ctx context.Context) (tui.Doc, error) {
 		return fileDoc(ctx, name, kind, data), nil
@@ -136,6 +145,10 @@ func writeExport(name string, data []byte) (string, error) {
 		}
 		return '-'
 	}, name)
+	// Without a slash that leads nowhere, but it also reads like a way out.
+	for strings.Contains(name, "..") {
+		name = strings.ReplaceAll(name, "..", ".")
+	}
 	name = strings.TrimLeft(name, ".-")
 	ext := filepath.Ext(name)
 	base := strings.TrimSuffix(name, ext)

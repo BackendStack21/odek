@@ -315,8 +315,9 @@ func (c *composer) handle(u *UI, ev ktui.Event) {
 	}
 	before := c.area.Text
 	c.area.Handle(ev)
-	if c.area.Text != before {
-		c.back = 0
+	if c.area.Text != before && c.back > 0 {
+		c.back = 0 // this is the draft now, and the one before is not lost
+		u.remember(strings.TrimSpace(c.draft))
 	}
 	if u.palette && !strings.HasPrefix(c.area.Text, "/") {
 		u.closePalette()
