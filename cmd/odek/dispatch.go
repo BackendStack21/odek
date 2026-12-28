@@ -41,7 +41,7 @@ func dispatch(args []string) int {
 	if cmd == "tui" && tuiAvailable() {
 		// Loading the configuration takes the API keys out of the
 		// environment, where the other process has to find them.
-		if code, moved, err := leaveSessionLeader(); err != nil {
+		if code, moved, err := keepTerminal(); err != nil {
 			return cliExit(err)
 		} else if moved {
 			return code

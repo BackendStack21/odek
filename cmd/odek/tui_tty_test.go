@@ -298,6 +298,25 @@ func TestTUIInTerminal(t *testing.T) {
 				t.Fatalf("a command reached the terminal:\n%s", s)
 			}
 
+			// odek follows the size of the terminal, and then draws everything.
+			v.mu.Lock()
+			drawn := len(v.raw)
+			v.mu.Unlock()
+			if err := unix.IoctlSetWinsize(int(v.slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 29, Col: 100}); err != nil {
+				t.Fatal(err)
+			}
+			for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				v.mu.Lock()
+				again := bytes.Contains(v.raw[drawn:], []byte("HOST"))
+				v.mu.Unlock()
+				if again {
+					break
+				}
+				if time.Now().After(end) {
+					t.Fatalf("odek does not follow the size of the terminal:\n%s", v.screen())
+				}
+			}
+
 			v.press("\x03")
 			v.until("ctrl+c again to quit")
 			v.press("\x03")

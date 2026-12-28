@@ -7,6 +7,14 @@ import (
 	"syscall"
 )
 
+// keeperForwardsAll tells whether a process that has given up the terminal no
+// longer gets its signals.
+const keeperForwardsAll = false
+
+// reopenTerminal has nothing to do: /dev/tty was the terminal itself when it
+// was opened, and stays it.
+func reopenTerminal() error { return nil }
+
 // inForeground tells whether the shell that has started odek lets it have the
 // terminal, and whether that is known at all. Only a process that still has
 // the terminal can tell, and the parent does.
