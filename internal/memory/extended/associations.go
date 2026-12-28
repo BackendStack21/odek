@@ -112,11 +112,14 @@ func (a *Associations) RemoveAtom(id string) {
 		a.removed = make(map[string]struct{})
 	}
 	a.removed[id] = struct{}{}
+	neighbors := a.links[id]
 	delete(a.links, id)
-	for fromID, related := range a.links {
-		delete(related, id)
-		if len(related) == 0 {
-			delete(a.links, fromID)
+	for peer := range neighbors {
+		if related := a.links[peer]; related != nil {
+			delete(related, id)
+			if len(related) == 0 {
+				delete(a.links, peer)
+			}
 		}
 	}
 }

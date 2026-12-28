@@ -1660,8 +1660,24 @@ func basicAuthCandidate(text string) bool {
 }
 
 // dockerAuthCandidate is the prefilter for the Docker config pass.
+// dockerAuthPattern requires a quoted "auth" or 'auth' key (any case); matching
+// the surrounding quotes avoids invoking the regex on prose containing "author",
+// "OAuth", or "authorization".
 func dockerAuthCandidate(text string) bool {
-	return indexFoldASCII(text, "auth") >= 0
+	for off := 0; off < len(text); {
+		rel := indexFoldASCII(text[off:], "auth")
+		if rel < 0 {
+			return false
+		}
+		pos := off + rel
+		if pos > 0 && pos+4 < len(text) &&
+			(text[pos-1] == '"' || text[pos-1] == '\'') &&
+			(text[pos+4] == '"' || text[pos+4] == '\'') {
+			return true
+		}
+		off = pos + 4
+	}
+	return false
 }
 
 func basicAuthMatches(text string) [][2]int {

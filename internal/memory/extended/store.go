@@ -59,7 +59,6 @@ type AtomStore struct {
 
 type metaCacheEntry struct {
 	info    os.FileInfo // stat of atoms.json when loaded (file identity)
-	size    int64
 	mod     time.Time
 	settled bool // mod was settled when observed (see observeFile)
 	// sum and n identify the bytes metas was parsed from (or written as).
@@ -76,9 +75,7 @@ var atomsSumSeed = maphash.MakeSeed()
 
 type chunkCacheEntry struct {
 	info    os.FileInfo // stat of the chunk when loaded (file identity)
-	mtime   time.Time
-	size    int64
-	settled bool // mtime was settled when observed (see observeFile)
+	settled bool        // mtime was settled when observed (see observeFile)
 	text    string
 }
 
@@ -227,14 +224,14 @@ func (s *AtomStore) Get(id string) (MemoryAtom, error) {
 		return MemoryAtom{}, fmt.Errorf("extended store: atom %s not found: %w", id, ErrAtomNotFound)
 	}
 
-	text, err := os.ReadFile(s.chunkPath(id))
+	text, err := s.chunkText(id)
 	if err != nil {
 		return MemoryAtom{}, fmt.Errorf("extended store: read chunk %s: %w", id, err)
 	}
 
 	return MemoryAtom{
 		ID:          meta.ID,
-		Text:        string(text),
+		Text:        text,
 		SourceClass: meta.SourceClass,
 		Type:        meta.Type,
 		CreatedAt:   meta.CreatedAt,
@@ -484,7 +481,7 @@ func (s *AtomStore) loadAtomsCachedLocked() ([]atomMeta, error) {
 		return nil, err
 	}
 	s.metaCacheMu.Lock()
-	s.metaCache = &metaCacheEntry{info: info, size: info.Size(), mod: info.ModTime(), settled: settled, sum: sum, n: len(data), metas: metas}
+	s.metaCache = &metaCacheEntry{info: info, mod: info.ModTime(), settled: settled, sum: sum, n: len(data), metas: metas}
 	s.metaCacheMu.Unlock()
 	return metas, nil
 }
@@ -546,7 +543,7 @@ func (s *AtomStore) saveAtomsLocked(metas []atomMeta) error {
 	// so it is never trusted by itself (settled is false).
 	if info, err := os.Stat(s.atomsFile); err == nil {
 		s.metaCacheMu.Lock()
-		s.metaCache = &metaCacheEntry{info: info, size: info.Size(), mod: info.ModTime(),
+		s.metaCache = &metaCacheEntry{info: info, mod: info.ModTime(),
 			sum: maphash.Bytes(atomsSumSeed, data), n: len(data), metas: append([]atomMeta(nil), metas...)}
 		s.metaCacheMu.Unlock()
 	}
@@ -637,7 +634,7 @@ func (s *AtomStore) chunkText(id string) (string, error) {
 	if len(s.chunkCache) >= 4096 {
 		s.chunkCache = make(map[string]chunkCacheEntry)
 	}
-	s.chunkCache[id] = chunkCacheEntry{info: info, mtime: info.ModTime(), size: info.Size(), settled: settled, text: text}
+	s.chunkCache[id] = chunkCacheEntry{info: info, settled: settled, text: text}
 	s.chunkCacheMu.Unlock()
 	return text, nil
 }

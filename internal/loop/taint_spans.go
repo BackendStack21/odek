@@ -1497,6 +1497,12 @@ func (s *taintSpanStore) match(text string, kinds taintKinds, egress bool, env t
 		}
 		return taintHit{kind: taintKindOversize, span: fmt.Sprintf("%d-byte argument", len(text)), source: "an argument too large to check"}, true
 	}
+	s.mu.Lock()
+	empty := s.emptyLocked()
+	s.mu.Unlock()
+	if empty {
+		return taintHit{}, false
+	}
 	cands := extractTaintSpans(text, env, true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1752,6 +1758,12 @@ func (e *Engine) taintGate(ctx context.Context, messages []session.Message, call
 	// A seeded coverage is checked against the run's transcript: messages
 	// is the model's context, which trimming may have rewritten.
 	store.observeTrack(messages, env, &store.gateTrack, e.durableTranscript)
+	store.mu.Lock()
+	empty := store.emptyLocked()
+	store.mu.Unlock()
+	if empty {
+		return nil
+	}
 	var denied []string
 	for i, tc := range calls {
 		if i >= admitted {

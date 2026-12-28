@@ -136,9 +136,6 @@ func (m *MergeDetector) Classify(entry string) (action string, similarIdx int, s
 		return "nobody", -1, 0
 	}
 
-	similarity = bestSim
-	similarIdx = bestIdx
-
 	switch {
 	case bestSim >= m.mergeThreshold:
 		return "merge", bestIdx, bestSim

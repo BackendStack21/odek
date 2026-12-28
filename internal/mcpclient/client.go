@@ -127,18 +127,6 @@ func (e *rpcError) Error() string {
 	return fmt.Sprintf("MCP error %d: %s", e.Code, e.Message)
 }
 
-// ── MCP Initialize Types ───────────────────────────────────────────────
-
-// initializeResult is the response to the initialize handshake.
-type initializeResult struct {
-	ProtocolVersion string `json:"protocolVersion"`
-	ServerInfo      struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
-	} `json:"serverInfo"`
-	Capabilities map[string]any `json:"capabilities"`
-}
-
 // ── MCP Tool Types ─────────────────────────────────────────────────────
 
 // ToolDef is the definition of a tool from tools/list.
