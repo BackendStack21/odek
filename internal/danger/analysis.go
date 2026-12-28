@@ -831,7 +831,11 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 					if !cwdKnown || state.uncertain {
 						result.add(Unknown)
 					} else {
-						result.add(classifyResourceToken(resolveInDirectory(tok, stageCwd)))
+						resolved := resolveInDirectory(tok, stageCwd)
+						result.add(classifyResourceToken(resolved))
+						if !metadataOnlyVerbs[name] && credentialPathToken(resolved) {
+							result.add(SystemWrite)
+						}
 					}
 				}
 			}

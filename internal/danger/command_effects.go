@@ -71,7 +71,7 @@ func adapterRunsCode(name string, tokens []string, repo *gitRepoCtx) bool {
 			// through the shell with the matching file names.
 			return gitGrepOpensPager(args) || gitVerbRunsRepoCode(sub, args, tokens, repo)
 		case "commit", "merge", "checkout", "switch", "cherry-pick", "am", "add", "status", "restore", "stash", "gc",
-			"revert", "reset", "clean", "rm", "mv", "update-index", "diff-files", "diff-index", "ls-files",
+			"revert", "reset", "clean", "rm", "mv", "update-index", "diff-files", "diff-index", "ls-files", "ls-remote", "tag",
 			"blame", "describe", "checkout-index", "pull", "fetch", "push":
 			return gitVerbRunsRepoCode(sub, args, tokens, repo)
 		case "worktree", "submodule":

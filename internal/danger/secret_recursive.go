@@ -370,13 +370,24 @@ func findExecReadersNarrow(inner []string) bool {
 }
 
 // findStartPoints returns the start points of a find invocation, skipping its
-// leading -H/-L/-P/-D/-O options.
+// leading POSIX/GNU/BSD options (-H/-L/-P/-D/-O/-E/-X/-d/-s/-x and -f <path>).
 func findStartPoints(inner []string) []string {
 	var roots []string
 	for i := 1; i < len(inner); i++ {
 		a := inner[i]
-		if len(roots) == 0 && (a == "-H" || a == "-L" || a == "-P" || strings.HasPrefix(a, "-D") || strings.HasPrefix(a, "-O")) {
-			continue
+		if len(roots) == 0 {
+			switch {
+			case a == "-H" || a == "-L" || a == "-P" || a == "-E" || a == "-X" || a == "-d" || a == "-s" || a == "-x" ||
+				strings.HasPrefix(a, "-D") || strings.HasPrefix(a, "-O"):
+				continue
+			case a == "-f" && i+1 < len(inner):
+				i++
+				roots = append(roots, inner[i])
+				continue
+			case strings.HasPrefix(a, "-f") && len(a) > 2:
+				roots = append(roots, a[2:])
+				continue
+			}
 		}
 		if strings.HasPrefix(a, "-") || a == "(" || a == "!" {
 			break
@@ -389,9 +400,16 @@ func findStartPoints(inner []string) []string {
 	return roots
 }
 
+var pipeListProducers = map[string]bool{
+	"rg": true, "grep": true, "egrep": true, "fgrep": true,
+	"fd": true, "fdfind": true, "ag": true, "ack": true,
+	"ls": true, "tree": true,
+}
+
 // pipeFedReadsSecretTree reports whether an argv composer stage feeds the
-// file names a `find` over a secret tree printed to a program that reads
-// their content: `find ~ -type f | xargs cat` reads like `find ~ -exec cat`.
+// file names a `find` or file-listing command over a secret tree printed to a
+// program that reads their content: `find ~ -type f | xargs cat` or
+// `rg --files ~ | xargs cat`.
 func pipeFedReadsSecretTree(upstream [][]string, stage []string, cwd string) bool {
 	composed, ok := argvComposerInnerCommand(stage)
 	if !ok || len(composed) == 0 {
@@ -408,10 +426,32 @@ func pipeFedReadsSecretTree(upstream [][]string, stage []string, cwd string) boo
 	narrow := (recursiveSearchTools[rname] || recursiveGrepTools[rname]) && !searchBroadContent(rname, reader[1:])
 	for _, up := range upstream {
 		u, _ := unwrapWrappers(up)
-		if len(u) == 0 || commandName(u[0]) != "find" {
+		if len(u) == 0 {
 			continue
 		}
-		for _, root := range findStartPoints(u) {
+		uname := commandName(u[0])
+		if uname == "find" {
+			for _, root := range findStartPoints(u) {
+				if secretRootOperand(root, cwd, narrow) {
+					return true
+				}
+			}
+			continue
+		}
+		if !pipeListProducers[uname] {
+			continue
+		}
+		var roots []string
+		for _, tok := range u[1:] {
+			if tok == "" || tok == "--" || strings.HasPrefix(tok, "-") || isRedirectToken(tok) {
+				continue
+			}
+			roots = append(roots, tok)
+		}
+		if len(roots) == 0 {
+			roots = []string{"."}
+		}
+		for _, root := range roots {
 			if secretRootOperand(root, cwd, narrow) {
 				return true
 			}

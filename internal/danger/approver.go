@@ -490,7 +490,7 @@ func (a *TTYApprover) promptLocked(cls RiskClass, cmd, description string, readT
 	if friction {
 		switch line {
 		case "approve":
-			a.recordApproval(cls)
+			recordAll()
 			return nil
 		case "d", "deny", "n", "no":
 			return fmt.Errorf("operation denied by user (friction mode): %s", SanitizeInline(cmd))

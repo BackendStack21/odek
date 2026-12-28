@@ -2,6 +2,7 @@ package danger
 
 import (
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -565,14 +566,24 @@ func curlClassifyURL(u string, v *transferVerdict) {
 // fileURLReadClass classifies the local read a file: URL performs the way a
 // cat of the same path would be classified.
 func fileURLReadClass(rest string) RiskClass {
-	rest = strings.TrimLeft(rest, "/")
-	rest = strings.TrimPrefix(rest, "localhost/")
-	path := "/" + strings.TrimLeft(rest, "/")
-	if decoded, err := url.PathUnescape(path); err == nil {
-		path = decoded
+	var path string
+	if u, err := url.Parse("file:" + rest); err == nil && u.Path != "" {
+		path = u.Path
+	} else {
+		trimmed := strings.TrimLeft(rest, "/")
+		if strings.HasPrefix(rest, "//") && !strings.HasPrefix(rest, "///") {
+			if _, after, ok := strings.Cut(trimmed, "/"); ok {
+				trimmed = after
+			}
+		}
+		path = "/" + strings.TrimLeft(trimmed, "/")
+		if decoded, err := url.PathUnescape(path); err == nil {
+			path = decoded
+		}
 	}
+	path = filepath.Clean(path)
 	cls := classifyResourceToken(path)
-	if touchesSystemPath([]string{path}) {
+	if touchesSystemPath([]string{path}) || credentialPathToken(path) {
 		cls = worstOf(cls, SystemWrite)
 	}
 	return cls

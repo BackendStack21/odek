@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,7 +67,7 @@ func ssrfGuardedDial(base dialFunc, lookup ipLookupFunc, allowedHosts ...string)
 	allowed := make(map[string]struct{}, len(allowedHosts))
 	for _, h := range allowedHosts {
 		if h != "" {
-			allowed[h] = struct{}{}
+			allowed[strings.ToLower(h)] = struct{}{}
 		}
 	}
 
@@ -80,7 +81,7 @@ func ssrfGuardedDial(base dialFunc, lookup ipLookupFunc, allowedHosts ...string)
 			return base(ctx, network, addr)
 		}
 
-		_, hostAllowed := allowed[host]
+		_, hostAllowed := allowed[strings.ToLower(host)]
 
 		ips, err := lookup(ctx, host)
 		if err != nil {

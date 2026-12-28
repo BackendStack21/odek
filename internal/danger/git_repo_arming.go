@@ -47,6 +47,8 @@ const (
 	armSeqEditor
 	armInteractive
 	armSubmoduleExec
+	armRemoteExec
+	armGPG
 )
 
 // gitVerbArmMask lists, per verb, the arming kinds that verb can trigger.
@@ -56,24 +58,25 @@ var gitVerbArmMask = map[string]gitArmKind{
 	"status":      armFsmonitor | armFilter,
 	"add":         armFsmonitor | armFilter | armInteractive,
 	"restore":     armFsmonitor | armFilter | armInteractive,
-	"commit":      armHooks | armFsmonitor | armFilter,
+	"commit":      armHooks | armFsmonitor | armFilter | armGPG,
 	"diff":        armFsmonitor | armFilter | armDiffExternal | armTextconv,
-	"merge":       armHooks | armFsmonitor | armFilter | armMergeDriver,
+	"merge":       armHooks | armFsmonitor | armFilter | armMergeDriver | armGPG,
 	"checkout":    armHooks | armFsmonitor | armFilter | armMergeDriver | armInteractive,
 	"switch":      armHooks | armFsmonitor | armFilter | armMergeDriver | armInteractive,
 	"stash":       armHooks | armFsmonitor | armFilter | armMergeDriver | armInteractive | armDiffExternal | armTextconv,
 	"gc":          armHooks,
-	"rebase":      armHooks | armFsmonitor | armFilter | armMergeDriver,
-	"cherry-pick": armHooks | armFsmonitor | armFilter | armMergeDriver,
+	"rebase":      armHooks | armFsmonitor | armFilter | armMergeDriver | armGPG,
+	"cherry-pick": armHooks | armFsmonitor | armFilter | armMergeDriver | armGPG,
 	"am":          armHooks | armFsmonitor | armFilter | armMergeDriver,
 	"worktree":    armHooks | armFsmonitor | armFilter,
-	"submodule":   armHooks | armFsmonitor | armFilter | armSubmoduleExec,
-	"log":         armTextconv,
-	"show":        armTextconv,
+	"submodule":   armHooks | armFsmonitor | armFilter | armSubmoduleExec | armRemoteExec,
+	"log":         armTextconv | armGPG,
+	"show":        armTextconv | armGPG,
+	"tag":         armGPG,
 
 	// Verbs that refresh the index or compare the work tree consult the
 	// fsmonitor hook; the ones that move history or objects also run hooks.
-	"revert":         armHooks | armFsmonitor | armFilter | armMergeDriver,
+	"revert":         armHooks | armFsmonitor | armFilter | armMergeDriver | armGPG,
 	"reset":          armFsmonitor | armFilter,
 	"clean":          armFsmonitor,
 	"rm":             armFsmonitor,
@@ -82,13 +85,14 @@ var gitVerbArmMask = map[string]gitArmKind{
 	"diff-files":     armFsmonitor | armFilter | armDiffExternal | armTextconv,
 	"diff-index":     armFsmonitor | armFilter | armDiffExternal | armTextconv,
 	"ls-files":       armFsmonitor,
+	"ls-remote":      armRemoteExec,
 	"grep":           armFsmonitor | armTextconv,
 	"blame":          armFsmonitor | armTextconv,
 	"describe":       armFsmonitor,
 	"checkout-index": armFilter,
-	"pull":           armHooks | armFsmonitor | armFilter | armMergeDriver,
-	"fetch":          armHooks | armFsmonitor,
-	"push":           armHooks,
+	"pull":           armHooks | armFsmonitor | armFilter | armMergeDriver | armRemoteExec | armGPG,
+	"fetch":          armHooks | armFsmonitor | armRemoteExec,
+	"push":           armHooks | armRemoteExec,
 }
 
 // gitRepoArms is what scanning a repository and its configuration found.
@@ -599,6 +603,48 @@ func gitFilterIsLFS(value string) bool {
 	return !strings.ContainsAny(v, ";&|`$<>()\n\\")
 }
 
+// gitCredentialHelperIsBenign reports whether a credential.helper value is a
+// standard built-in helper or the plain GitHub CLI helper, none of which
+// execute repository-controlled commands.
+func gitCredentialHelperIsBenign(value string) bool {
+	v := strings.TrimSpace(value)
+	if v == "" || strings.ContainsAny(v, ";&|`$<>()\n\\") {
+		return false
+	}
+	if strings.HasPrefix(v, "!") {
+		rest := strings.TrimSpace(v[1:])
+		fields := strings.Fields(rest)
+		if len(fields) == 3 && fields[1] == "auth" && fields[2] == "git-credential" {
+			switch fields[0] {
+			case "gh", "/usr/bin/gh", "/usr/local/bin/gh", "/opt/homebrew/bin/gh":
+				return true
+			}
+		}
+		return false
+	}
+	fields := strings.Fields(v)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "osxkeychain", "cache", "store", "libsecret", "manager", "manager-core", "wincred", "gnome-keyring":
+		return true
+	}
+	return false
+}
+
+// gitGPGProgramIsBenign reports whether a gpg.program value is a standard
+// system GPG or SSH signing binary with no extra arguments.
+func gitGPGProgramIsBenign(value string) bool {
+	v := strings.TrimSpace(value)
+	switch v {
+	case "gpg", "gpg2", "/usr/bin/gpg", "/usr/bin/gpg2", "/usr/local/bin/gpg", "/usr/local/bin/gpg2",
+		"/opt/homebrew/bin/gpg", "/opt/homebrew/bin/gpg2", "ssh-keygen", "/usr/bin/ssh-keygen":
+		return true
+	}
+	return false
+}
+
 var gitBooleanValues = map[string]bool{
 	"true": true, "false": true, "yes": true, "no": true, "on": true, "off": true, "0": true, "1": true,
 }
@@ -657,6 +703,20 @@ func (a *gitRepoArms) record(name, value string) {
 	case strings.HasPrefix(name, "submodule.") && strings.HasSuffix(name, ".update"):
 		if strings.HasPrefix(value, "!") {
 			a.kinds |= armSubmoduleExec
+		}
+	case name == "core.sshcommand" || name == "core.askpass" || name == "core.gitproxy" ||
+		name == "uploadpack.packobjectshook" ||
+		(strings.HasPrefix(name, "remote.") && (strings.HasSuffix(name, ".uploadpack") || strings.HasSuffix(name, ".receivepack"))):
+		if value != "" {
+			a.kinds |= armRemoteExec
+		}
+	case name == "credential.helper" || (strings.HasPrefix(name, "credential.") && strings.HasSuffix(name, ".helper")):
+		if value != "" && !gitCredentialHelperIsBenign(value) {
+			a.kinds |= armRemoteExec
+		}
+	case name == "gpg.program" || (strings.HasPrefix(name, "gpg.") && strings.HasSuffix(name, ".program")):
+		if value != "" && !gitGPGProgramIsBenign(value) {
+			a.kinds |= armGPG
 		}
 	}
 }
