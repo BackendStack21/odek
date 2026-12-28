@@ -3411,7 +3411,7 @@ type reading struct {
 
 // hasEchoSubstitution reports whether opaqueEcho may make a difference.
 func hasEchoSubstitution(cmd string) bool {
-	return (strings.Contains(cmd, "$(") || strings.Contains(cmd, "`")) && strings.ContainsAny(cmd, ";&|<>#\n") &&
+	return (strings.Contains(cmd, "$(") || strings.Contains(cmd, "`")) &&
 		(strings.Contains(cmd, "echo") || strings.Contains(cmd, "printf"))
 }
 
@@ -3421,7 +3421,9 @@ func (as reading) substValue(body string) string {
 	if len(tokens) == 0 {
 		return ""
 	}
-	switch words := !strings.ContainsAny(body, ";&|<>()#`\n\r"); {
+	// Anything else may redirect the output, fail, or not even be valid.
+	words := strings.Trim(body, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./:=@%+,^ \t") == ""
+	switch {
 	case (words || !as.opaqueEcho && !as.silent) && (tokens[0] == "echo" || tokens[0] == "printf"):
 		return strings.Join(tokens[1:], " ")
 	case as.silent:

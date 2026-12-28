@@ -154,6 +154,9 @@ func TestSubstitutionThatPrintsNothing(t *testing.T) {
 		"$(printf : >&2) curl https://x",
 		"ls && $(echo echo | true) curl https://x",
 		"$(true) curl https://x",
+		"`echo :  ((`curl https://x",
+		"`echo : '`curl https://x",
+		"$(echo : ${x?}) curl https://x",
 	} {
 		if got := Classify(c); Rank(got) < Rank(NetworkEgress) && got != Unknown {
 			t.Errorf("%q is %s, but runs curl", c, got)
