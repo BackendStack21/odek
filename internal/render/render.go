@@ -26,46 +26,6 @@ import (
 	"unicode/utf8"
 )
 
-// ── Events ────────────────────────────────────────────────────────────
-
-// Event identifies a point in the agent loop lifecycle.
-// Programmatic consumers can type-switch on Event values.
-type Event int
-
-const (
-	// IterStart marks the beginning of an iteration cycle.
-	IterStart Event = iota
-	// Thinking is the model's reasoning text before tool calls.
-	Thinking
-	// ToolCall is a tool invocation requested by the model.
-	ToolCall
-	// ToolResult is the output from a completed tool call.
-	ToolResult
-	// FinalAnswer is the model's final response (no tool calls).
-	FinalAnswer
-	// Error is a non-fatal error during the loop.
-	Error
-)
-
-func (e Event) String() string {
-	switch e {
-	case IterStart:
-		return "iter"
-	case Thinking:
-		return "thinking"
-	case ToolCall:
-		return "tool_call"
-	case ToolResult:
-		return "tool_result"
-	case FinalAnswer:
-		return "answer"
-	case Error:
-		return "error"
-	default:
-		return "unknown"
-	}
-}
-
 // ── ANSI Styles ───────────────────────────────────────────────────────
 
 const (
@@ -214,10 +174,6 @@ func (r *Renderer) disable() bool {
 }
 
 // ── Rendering methods ─────────────────────────────────────────────────
-
-// Start is a no-op — session context is now shown via iteration headers
-// and session banners (REPL). Kept for API compatibility.
-func (r *Renderer) Start(task string) {}
 
 // Iteration prints the cycle header with optional turn statistics and
 // turn number. When turn > 0, shows "Turn N" in the header.

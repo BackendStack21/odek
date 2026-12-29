@@ -87,3 +87,29 @@ func WithinRoot(root, candidate string) bool {
 	}
 	return strings.HasPrefix(resolved, prefix)
 }
+
+// ExpandHome replaces a leading "~" or "~/" with the current user's home
+// directory. Paths not starting with "~" or "~/" are returned unchanged.
+func ExpandHome(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if path == "~" {
+		return home, nil
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~/")), nil
+}
+
+// ExpandHomeOrRaw expands a leading "~" or "~/" using ExpandHome and falls
+// back to the original path if the home directory cannot be determined.
+func ExpandHomeOrRaw(path string) string {
+	expanded, err := ExpandHome(path)
+	if err != nil {
+		return path
+	}
+	return expanded
+}

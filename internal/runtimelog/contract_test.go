@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BackendStack21/odek/internal/events"
+	"github.com/BackendStack21/odek/internal/pathutil"
 )
 
 func TestV1RecordTranslationIsFlatAndMetadataOnly(t *testing.T) {
@@ -221,10 +222,10 @@ func TestDefaultOptionsPathExpansionAndMetadataValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := expandHome("~"); err != nil || got != home {
+	if got, err := pathutil.ExpandHome("~"); err != nil || got != home {
 		t.Fatalf("expand ~ = %q, %v", got, err)
 	}
-	if got, err := expandHome("~/logs/runtime.log"); err != nil || got != filepath.Join(home, "logs/runtime.log") {
+	if got, err := pathutil.ExpandHome("~/logs/runtime.log"); err != nil || got != filepath.Join(home, "logs/runtime.log") {
 		t.Fatalf("expand home path = %q, %v", got, err)
 	}
 	if safeMetadataString("/failed/{id}") == false || safeMetadataString("/Users/person/private.txt") || safeMetadataString("bad value") || safeMetadataString("../private") {

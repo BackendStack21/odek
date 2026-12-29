@@ -203,12 +203,6 @@ func registerPromptCancel(sessionID string, cancel context.CancelFunc) (unregist
 	}
 }
 
-func unregisterPromptCancel(sessionID string) {
-	promptCancelMu.Lock()
-	delete(promptCancels, sessionID)
-	promptCancelMu.Unlock()
-}
-
 func cancelPrompt(sessionID string) bool {
 	promptCancelMu.Lock()
 	var cancels []context.CancelFunc
@@ -1060,12 +1054,6 @@ func (c *wsDeltaCounters) reset() {
 func (c *wsDeltaCounters) addReasoning() {
 	c.mu.Lock()
 	c.reasoning++
-	c.mu.Unlock()
-}
-
-func (c *wsDeltaCounters) addContent() {
-	c.mu.Lock()
-	c.content++
 	c.mu.Unlock()
 }
 
@@ -3918,27 +3906,6 @@ func handleResourceSearch(reg *resource.Registry) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(results)
-	}
-}
-
-func handleSessionList(store *session.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		sessions, err := store.List(50)
-		if err != nil {
-			sessions = []session.Session{}
-		}
-		if sessions == nil {
-			sessions = []session.Session{}
-		}
-
-		// Never leak session-scoped auth tokens in the list endpoint. Tokens are
-		// only returned (in the X-Session-Token header) after a valid detail lookup.
-		for i := range sessions {
-			sessions[i].AuthToken = ""
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(sessions)
 	}
 }
 

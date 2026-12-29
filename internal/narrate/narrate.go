@@ -50,14 +50,6 @@ func (n *Narrator) ToolCallMessage(name, args string) string {
 	}
 }
 
-// ThinkingMessage returns a narration of the thinking/reasoning phase.
-func (n *Narrator) ThinkingMessage(thought string) string {
-	if !n.enabled || thought == "" {
-		return ""
-	}
-	return "🤔 Thinking..."
-}
-
 // ── Helpers ──
 
 func toolEmoji(name string) string {

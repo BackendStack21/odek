@@ -211,7 +211,7 @@ func redHuntConfigPipeClient(t *testing.T, name string, timeout time.Duration) (
 	serverRead, clientWrite := io.Pipe()
 	c := &Client{
 		name: name, stdin: clientWrite, stdout: bufio.NewReader(clientRead),
-		lineCh: make(chan lineResult, 10), done: make(chan struct{}),
+		done:    make(chan struct{}),
 		writeCh: make(chan *queuedRequest, 4), writeDone: make(chan struct{}),
 		replyCh: make(chan []byte, serverReplyQueue),
 		closed:  make(chan struct{}), pending: make(map[int]chan callResponse),
@@ -419,20 +419,6 @@ func TestRED_ConfigAccessorsCovered(t *testing.T) {
 	if s, ok := a.Schema().(map[string]any); !ok || s["type"] != "object" {
 		t.Errorf("default schema = %v", a.Schema())
 	}
-	c := &Client{lineCh: make(chan lineResult, 1)}
-	c.lineCh <- lineResult{line: "l"}
-	if l, err := c.readLine(context.Background()); l != "l" || err != nil {
-		t.Errorf("readLine = %q, %v", l, err)
-	}
-	close(c.lineCh)
-	if _, err := c.readLine(context.Background()); err != io.EOF {
-		t.Errorf("readLine after close = %v, want EOF", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := (&Client{lineCh: make(chan lineResult)}).readLine(ctx); err == nil {
-		t.Error("readLine with a cancelled ctx returned nil error")
-	}
 }
 
 // A ping flood must not delay the client's own requests: replies to server
@@ -445,7 +431,7 @@ func TestRED_PingFloodDoesNotStarveClientRequests(t *testing.T) {
 	serverRead, clientWrite := io.Pipe()
 	c := &Client{
 		name: "flood", stdin: clientWrite, stdout: bufio.NewReader(clientRead),
-		lineCh: make(chan lineResult, 10), done: make(chan struct{}),
+		done:    make(chan struct{}),
 		writeCh: make(chan *queuedRequest, 32), writeDone: make(chan struct{}),
 		replyCh: make(chan []byte, serverReplyQueue),
 		closed:  make(chan struct{}), pending: make(map[int]chan callResponse),

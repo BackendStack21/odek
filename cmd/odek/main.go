@@ -32,6 +32,7 @@ import (
 	"github.com/BackendStack21/odek/internal/loop"
 	"github.com/BackendStack21/odek/internal/mcpclient"
 	"github.com/BackendStack21/odek/internal/memory"
+	"github.com/BackendStack21/odek/internal/pathutil"
 	"github.com/BackendStack21/odek/internal/render"
 	"github.com/BackendStack21/odek/internal/sandbox"
 	"github.com/BackendStack21/odek/internal/session"
@@ -2373,10 +2374,6 @@ func run(args []string) (outcome error) {
 		}
 	}
 
-	if resolved.InteractionMode != "off" {
-		rend.Start(f.Task)
-	}
-
 	if f.Session != nil && *f.Session {
 		// Multi-turn session mode: save conversation history
 		messages := []session.Message{
@@ -3598,15 +3595,9 @@ func newSkillManagerForCLI(userDir string) *skills.SkillManager {
 	return sm
 }
 
-// expandHome replaces the leading ~/ with the user's home directory.
+// expandHome replaces a leading ~ or ~/ with the user's home directory.
 func expandHome(path string) string {
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			return strings.Replace(path, "~/", home+"/", 1)
-		}
-	}
-	return path
+	return pathutil.ExpandHomeOrRaw(path)
 }
 
 // ── Continue (Multi-Turn) ─────────────────────────────────────────────
@@ -3954,8 +3945,6 @@ func continueCmd(args []string) (outcome error) {
 	if mm := agent.Memory(); mm != nil {
 		mm.AppendBuffer("user", task)
 	}
-
-	rend.Start(task)
 
 	// Persist per-turn progress so an interrupted run (Ctrl-C, SIGTERM,
 	// crash) can be resumed again from the last completed step instead of

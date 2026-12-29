@@ -52,7 +52,7 @@ Two surfaces, one binary:
 - **`/ws`** — the interactive chat transport (prompt → stream → done, approvals, heartbeat). One agent per connection.
 - **`/api/*`** — the REST management surface used by the UI *and* by external clients (bodek, curl, dashboards): sessions, headless runs with remote approvals, memory/skills/tools, events, usage, connections, health, config. See "REST endpoints" below.
 
-The WebSocket transport is provided by `golang.org/x/net/websocket` (RFC 6455 handshake and frame I/O); `internal/ws/` holds the shared frame constants, and `serve.go` owns the per-connection lifecycle.
+The WebSocket transport is provided by `golang.org/x/net/websocket` (RFC 6455 handshake and frame I/O), and `serve.go` owns the per-connection lifecycle.
 
 ## Building an external client (TUI, bots, tools)
 
@@ -1063,7 +1063,7 @@ the content stays visible text. Raw, Copy and Save keep the received payload.
 | Component | File | Purpose |
 |-----------|------|---------|
 | HTTP server + static | `serve.go` (`handleStatic`) | Serves the embedded UI with strict CSP; injects the per-instance token via the `?token=` URL |
-| WebSocket upgrade | `golang.org/x/net/websocket`, wired in `serve.go` | RFC 6455 handshake + framing; `internal/ws/ws.go` holds the shared frame constants |
+| WebSocket upgrade | `golang.org/x/net/websocket`, wired in `serve.go` | RFC 6455 handshake + framing |
 | WebSocket handler | `serve.go` (`handleWS`) | Per-connection agent lifecycle, connection registry, ping/pong, server `keepalive`, `cancel` / `session_switch` |
 | Prompt handler | `serve.go` (`handlePrompt`) | Transport-agnostic (event-sink) prompt path: `@` refs, attachments, audit, per-turn persistence, streaming-suppression logic — shared by the socket and headless REST runs |
 | Approvals | `wsapprover.go` | WS approver with friction, class-trust, and a configurable approval timeout |
@@ -1073,7 +1073,7 @@ the content stays visible text. Raw, Copy and Save keep the received payload.
 
 ### WebSocket implementation
 
-- Transport is `golang.org/x/net/websocket`: the RFC 6455 upgrade, frame parsing, and close/ping/pong handling come from the library; `internal/ws/ws.go` defines the shared frame-type constants
+- Transport is `golang.org/x/net/websocket`: the RFC 6455 upgrade, frame parsing, and close/ping/pong handling come from the library
 - Messages are JSON over text frames; fragmentation details are handled by the library
 - Frame writes are serialized per connection (`golang.org/x/net/websocket` is not safe for concurrent sends) and bounded by a 30-second write deadline
 - A clean client close surfaces as `io.EOF`; broken connections surface as `net.Error`

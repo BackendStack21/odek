@@ -1890,10 +1890,3 @@ func mergeEntries(llm LLMClient, a, b string) string {
 	// Fallback: simple concatenation
 	return a + ". " + b
 }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}

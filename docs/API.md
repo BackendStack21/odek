@@ -906,7 +906,7 @@ go 1.27.5
 require github.com/BackendStack21/odek v0.16.1
 ```
 
-All `internal/` packages (`internal/llmclient`, `internal/memory`, `internal/skills`, `internal/config`, `internal/session`, `internal/danger`, `internal/resource`, `internal/render`, `internal/ws`) are not importable outside the module due to Go's `internal` package visibility rules.
+All `internal/` packages (`internal/llmclient`, `internal/memory`, `internal/skills`, `internal/config`, `internal/session`, `internal/danger`, `internal/resource`, `internal/render`) are not importable outside the module due to Go's `internal` package visibility rules.
 
 
 ## Web task supervision

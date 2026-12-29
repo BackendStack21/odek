@@ -23,7 +23,6 @@ func TestClient_Call_IgnoresServerToClientRequests(t *testing.T) {
 		name:      "confused",
 		stdin:     clientWrite,
 		stdout:    bufio.NewReader(clientRead),
-		lineCh:    make(chan lineResult, 10),
 		done:      make(chan struct{}),
 		writeCh:   make(chan *queuedRequest, 2),
 		writeDone: make(chan struct{}),

@@ -49,7 +49,6 @@ linters:
         path: cmd/odek/repl_editor.go
       - linters:
           - errcheck
-          - unused
         path: cmd/odek/serve.go
       - linters:
           - errcheck
@@ -89,14 +88,10 @@ linters:
         path: internal/loop/loop.go
       - linters:
           - errcheck
-          - unused
         path: internal/mcpclient/client.go
       - linters:
           - staticcheck
         path: internal/memory/buffer.go
-      - linters:
-          - unused
-        path: internal/memory/memory.go
       - linters:
           - ineffassign
         path: internal/memory/merge.go

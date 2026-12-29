@@ -104,7 +104,7 @@ func TestTelegramIterationProgress(t *testing.T) {
 func TestDeltaCounters_FinalCallDelivery(t *testing.T) {
 	var c wsDeltaCounters
 	c.addReasoning()
-	c.addContent()
+	c.addContentText("x")
 	if r, n := c.finalSnapshot(); r != 1 || n != 1 {
 		t.Fatalf("interrupted snapshot=(%d,%d)", r, n)
 	}

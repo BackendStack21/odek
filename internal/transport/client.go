@@ -75,15 +75,3 @@ func NewPooledClient(timeout time.Duration) *http.Client {
 		Transport: pooledTransport(),
 	}
 }
-
-// NewPooledClientNoDeadline creates an *http.Client with no whole-request
-// timeout, sharing the pooled transport. It is for streaming responses,
-// where a client-level Timeout would kill the body read mid-stream;
-// deadlines are enforced per request via context at the call site
-// (hard wall-clock cap + idle watchdog — see internal/llm CallStream).
-func NewPooledClientNoDeadline() *http.Client {
-	return &http.Client{
-		Timeout:   0,
-		Transport: pooledTransport(),
-	}
-}

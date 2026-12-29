@@ -579,7 +579,7 @@ func TestServe_E2E_WebSocketPipeline(t *testing.T) {
 		},
 	})
 	mux.HandleFunc("/api/resources", handleResourceSearch(resourceReg))
-	mux.HandleFunc("/api/sessions", handleSessionList(store))
+	mux.HandleFunc("/api/sessions", handleSessionListPaged(store))
 
 	defer startServeTest(t, ln, mux)()
 	waitForHTTP(t, addr)
@@ -914,7 +914,7 @@ func buildServeMux(t *testing.T, store *session.Store) (net.Listener, *http.Serv
 		return requireServeToken(wsToken)(requireLocalHost(requireLocalOrigin(h)))
 	}
 	mux.Handle("/api/resources", apiAuth(handleResourceSearch(resourceReg)))
-	mux.Handle("/api/sessions", apiAuth(handleSessionList(store)))
+	mux.Handle("/api/sessions", apiAuth(handleSessionListPaged(store)))
 	mux.Handle("/api/cancel", apiAuth(handleCancel(store)))
 
 	return ln, mux
@@ -1726,19 +1726,16 @@ func TestServe_DoneCacheStats(t *testing.T) {
 
 func TestPromptCancelHelpers_Guards(t *testing.T) {
 	// registerPromptCancel should ignore empty session IDs and nil funcs.
-	registerPromptCancel("", func() {})
-	registerPromptCancel("sid", nil)
+	registerPromptCancel("", func() {})()
+	registerPromptCancel("sid", nil)()
 	if cancelPrompt("") {
 		t.Error("cancelPrompt(\"\") should return false")
 	}
-
-	// unregisterPromptCancel should ignore empty session IDs.
-	unregisterPromptCancel("")
 }
 
 func TestPromptCancelHelpers_RegisterAndCancel(t *testing.T) {
 	var called bool
-	registerPromptCancel("session-a", func() { called = true })
+	unregister := registerPromptCancel("session-a", func() { called = true })
 	if !cancelPrompt("session-a") {
 		t.Fatal("cancelPrompt should find session-a")
 	}
@@ -1747,7 +1744,7 @@ func TestPromptCancelHelpers_RegisterAndCancel(t *testing.T) {
 	}
 
 	// After unregister, cancel should be a no-op.
-	unregisterPromptCancel("session-a")
+	unregister()
 	if cancelPrompt("session-a") {
 		t.Error("cancelPrompt should return false after unregister")
 	}

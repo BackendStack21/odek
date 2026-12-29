@@ -262,12 +262,6 @@ func (s ServerConfig) IsDisabled() bool {
 	return s.Enabled != nil && !*s.Enabled
 }
 
-// lineResult carries the result of a single readLine from the reader goroutine.
-type lineResult struct {
-	line string
-	err  error
-}
-
 // callResponse carries a JSON-RPC response from readLoop to the waiting caller.
 type callResponse struct {
 	result json.RawMessage
@@ -282,8 +276,7 @@ type Client struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Reader
-	lineCh chan lineResult // single-reader goroutine sends lines here
-	done   chan struct{}   // closed when process exits
+	done   chan struct{} // closed when process exits
 
 	// writeCh feeds a single writer goroutine. Requests must be handed to
 	// the writer instead of written inline: a server that stops reading
@@ -506,7 +499,6 @@ func New(name string, cfg ServerConfig, opts ...Option) (_ *Client, setupErr err
 		cmd:              cmd,
 		stdin:            stdin,
 		stdout:           bufio.NewReader(stdout),
-		lineCh:           make(chan lineResult, 10),
 		done:             make(chan struct{}),
 		writeCh:          make(chan *queuedRequest, 32),
 		replyCh:          make(chan []byte, serverReplyQueue),
@@ -1362,22 +1354,6 @@ func (c *Client) readLoop() {
 		if c.cmd != nil && c.cmd.Process != nil {
 			_ = c.cmd.Process.Kill()
 		}
-	}
-}
-
-// readLine reads a single line with context-based timeout.
-// Uses the single-reader goroutine (readLoop) so no goroutine leaks on context
-// cancellation — the goroutine is owned by the connection, not the RPC call.
-func (c *Client) readLine(ctx context.Context) (string, error) {
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case r, ok := <-c.lineCh:
-		if !ok {
-			// Channel closed — reader goroutine exited (process gone)
-			return "", io.EOF
-		}
-		return r.line, r.err
 	}
 }
 

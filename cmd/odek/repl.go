@@ -337,7 +337,6 @@ func replCmd(args []string) error {
 			}
 
 			// Run agent with full history
-			rend.Start(input)
 			agent.BeginRun("", "")
 			var outcome error
 			defer finishAgentInvocation(agent, &outcome)

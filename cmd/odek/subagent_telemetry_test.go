@@ -369,36 +369,6 @@ func TestSubagentWire_ProgressOmitsCostWhenPricesAbsent(t *testing.T) {
 	}
 }
 
-// The terminal record carries the FINAL cost estimate alongside the
-// existing status/iterations/duration/tokens fields.
-func TestSubagentWire_FinishedCarriesFinalCost(t *testing.T) {
-	var buf bytes.Buffer
-	tw := newSubagentTelemetryWriterWithWire(&buf, "task-w4", subagentWireContext{
-		Cost:  subagentCostEstimator{inPerMillion: 1.5, outPerMillion: 7.5},
-		Usage: func() (int64, int64) { return 3_000_000, 1_000_000 }, // 4.5 + 7.5 = 12
-	})
-	tw.emitFinished("success", 4, 12.5, 900)
-
-	m := decodeRecord(t, &buf)
-	if m["status"] != "success" || m["iterations"] != float64(4) || m["duration_s"] != 12.5 || m["tokens_used"] != float64(900) {
-		t.Errorf("finished core fields wrong: %v", m)
-	}
-	if m["cost_usd"] != 12.0 {
-		t.Errorf("cost_usd = %v, want 12 (3M in × $1.5/M + 1M out × $7.5/M)", m["cost_usd"])
-	}
-}
-
-func TestSubagentWire_FinishedOmitsCostWithoutPrices(t *testing.T) {
-	var buf bytes.Buffer
-	tw := newSubagentTelemetryWriterWithWire(&buf, "task-w5", subagentWireContext{})
-	tw.emitFinished("error", 0, 1, 1)
-
-	m := decodeRecord(t, &buf)
-	if _, has := m["cost_usd"]; has {
-		t.Error("cost_usd must be omitted without configured prices")
-	}
-}
-
 // The estimator must reproduce the /api/usage math exactly: prices
 // resolved for the run's model (per-model entry overriding the flat pair
 // per field), spend = in/1e6·inPrice + out/1e6·outPrice, and configured()

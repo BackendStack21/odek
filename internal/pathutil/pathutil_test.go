@@ -141,3 +141,25 @@ func TestResolveDirSymlinks_PreservesFinalSymlink(t *testing.T) {
 		t.Fatalf("final symlink resolved to %q; O_NOFOLLOW callers need %q", got, link)
 	}
 }
+
+func TestExpandHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no user home dir: %v", err)
+	}
+	if got, err := ExpandHome("~"); err != nil || got != home {
+		t.Fatalf("ExpandHome(\"~\") = (%q, %v), want (%q, nil)", got, err, home)
+	}
+	if got, err := ExpandHome("~/.odek/runtime.log"); err != nil || got != filepath.Join(home, ".odek", "runtime.log") {
+		t.Fatalf("ExpandHome(\"~/.odek/runtime.log\") = (%q, %v)", got, err)
+	}
+	if got, err := ExpandHome("/tmp/foo"); err != nil || got != "/tmp/foo" {
+		t.Fatalf("ExpandHome(\"/tmp/foo\") = (%q, %v), want (\"/tmp/foo\", nil)", got, err)
+	}
+	if got, err := ExpandHome("~other/foo"); err != nil || got != "~other/foo" {
+		t.Fatalf("ExpandHome(\"~other/foo\") = (%q, %v), want unchanged", got, err)
+	}
+	if got := ExpandHomeOrRaw("~/.odek"); got != filepath.Join(home, ".odek") {
+		t.Fatalf("ExpandHomeOrRaw(\"~/.odek\") = %q, want %q", got, filepath.Join(home, ".odek"))
+	}
+}

@@ -8,31 +8,6 @@ import (
 	"time"
 )
 
-func TestRenderer_Start(t *testing.T) {
-	var buf bytes.Buffer
-	r := New(&buf, true).WithModel("deepseek-chat")
-
-	r.Start("list all files in this directory")
-
-	out := buf.String()
-	if out != "" {
-		t.Errorf("Start() should be a no-op, got output: %q", out)
-	}
-}
-
-func TestRenderer_Start_LongTask(t *testing.T) {
-	var buf bytes.Buffer
-	r := New(&buf, true).WithModel("deepseek-chat")
-
-	longTask := strings.Repeat("explain this code in great detail ", 10)
-	r.Start(longTask)
-
-	out := buf.String()
-	if out != "" {
-		t.Errorf("Start() should be a no-op even for long tasks, got output: %q", out)
-	}
-}
-
 func TestRenderer_Iteration(t *testing.T) {
 	var buf bytes.Buffer
 	r := New(&buf, true).WithModel("deepseek-chat")
@@ -269,7 +244,6 @@ func TestRenderer_NilWriter(t *testing.T) {
 	r := New(nil, true)
 
 	// None of these should panic
-	r.Start("task")
 	r.Iteration(1, 5, 0, 0, 0, 0)
 	r.Thinking("hello")
 	r.ToolCall("shell", "{}")
@@ -282,7 +256,6 @@ func TestRenderer_NilRenderer(t *testing.T) {
 	var r *Renderer
 
 	// None of these should panic on nil receiver
-	r.Start("task")
 	r.Iteration(1, 5, 0, 0, 0, 0)
 	r.Thinking("hello")
 	r.ToolCall("shell", "{}")
@@ -296,7 +269,6 @@ func TestRenderer_FullCycle(t *testing.T) {
 	r := New(&buf, true).WithModel("deepseek-chat")
 
 	// Simulate one full session
-	r.Start("what files are here?")
 	r.Iteration(1, 90, 0, 0, 0, 0)
 	r.Thinking("I need to read the file to understand its contents.")
 	r.ToolCall("shell", `{"command": "cat main.go"}`)
@@ -384,27 +356,6 @@ func TestToolEmoji(t *testing.T) {
 				t.Errorf("toolEmoji(%q) = %q, want %q", tt.name, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestEvent_String(t *testing.T) {
-	tests := []struct {
-		e    Event
-		want string
-	}{
-		{IterStart, "iter"},
-		{Thinking, "thinking"},
-		{ToolCall, "tool_call"},
-		{ToolResult, "tool_result"},
-		{FinalAnswer, "answer"},
-		{Error, "error"},
-		{Event(99), "unknown"},
-	}
-
-	for _, tt := range tests {
-		if got := tt.e.String(); got != tt.want {
-			t.Errorf("Event(%d).String() = %q, want %q", tt.e, tt.want, got)
-		}
 	}
 }
 

@@ -34,10 +34,6 @@ build-all: ## Cross-compile for linux, darwin (amd64 + arm64)
 test: ## Run unit tests (fast, no LLM API calls; excludes cmd/odek)
 	$(GO) list ./... | grep -v cmd/odek | xargs $(GO) test -short -count=1
 
-.PHONY: test-internal
-test-internal: ## Run only internal package tests (excludes cmd/odek)
-	$(GO) list ./... | grep -v cmd/odek | xargs $(GO) test -short -count=1
-
 .PHONY: test-cmd
 test-cmd: ## Run cmd/odek unit tests (env-gated E2E/sandbox suites skipped)
 	$(GO) test -short -count=1 -timeout 600s ./cmd/odek -skip 'TestE2E_|TestMCPE2E|TestSandbox'
