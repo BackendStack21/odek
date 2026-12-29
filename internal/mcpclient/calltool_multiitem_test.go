@@ -24,7 +24,6 @@ func TestClient_CallTool_EnvelopeWithTrailingContent(t *testing.T) {
 		name:      "multiitem",
 		stdin:     clientWrite,
 		stdout:    bufio.NewReader(clientRead),
-		lineCh:    make(chan lineResult, 10),
 		done:      make(chan struct{}),
 		writeCh:   make(chan *queuedRequest, 2),
 		writeDone: make(chan struct{}),
@@ -75,7 +74,7 @@ func TestClient_CallTool_EnvelopeWithTrailingContent(t *testing.T) {
 func TestClient_CallTool_MalformedClaimAlongsideEnvelopeFailsClosed(t *testing.T) {
 	clientRead, serverWrite := io.Pipe()
 	serverRead, clientWrite := io.Pipe()
-	c := &Client{name: "multiitem", stdin: clientWrite, stdout: bufio.NewReader(clientRead), lineCh: make(chan lineResult, 10), done: make(chan struct{}), writeCh: make(chan *queuedRequest, 2), writeDone: make(chan struct{}), closed: make(chan struct{}), pending: make(map[int]chan callResponse), timeout: 5 * time.Second}
+	c := &Client{name: "multiitem", stdin: clientWrite, stdout: bufio.NewReader(clientRead), done: make(chan struct{}), writeCh: make(chan *queuedRequest, 2), writeDone: make(chan struct{}), closed: make(chan struct{}), pending: make(map[int]chan callResponse), timeout: 5 * time.Second}
 	go c.readLoop()
 	go c.writeLoop()
 	defer func() {
@@ -103,7 +102,7 @@ func TestClient_CallTool_MalformedClaimAlongsideEnvelopeFailsClosed(t *testing.T
 func TestClient_CallTool_TwoValidEnvelopesAreCombined(t *testing.T) {
 	clientRead, serverWrite := io.Pipe()
 	serverRead, clientWrite := io.Pipe()
-	c := &Client{name: "multiitem", stdin: clientWrite, stdout: bufio.NewReader(clientRead), lineCh: make(chan lineResult, 10), done: make(chan struct{}), writeCh: make(chan *queuedRequest, 2), writeDone: make(chan struct{}), closed: make(chan struct{}), pending: make(map[int]chan callResponse), timeout: 5 * time.Second}
+	c := &Client{name: "multiitem", stdin: clientWrite, stdout: bufio.NewReader(clientRead), done: make(chan struct{}), writeCh: make(chan *queuedRequest, 2), writeDone: make(chan struct{}), closed: make(chan struct{}), pending: make(map[int]chan callResponse), timeout: 5 * time.Second}
 	go c.readLoop()
 	go c.writeLoop()
 	defer func() {
@@ -135,7 +134,7 @@ func TestClient_CallTool_TwoValidEnvelopesAreCombined(t *testing.T) {
 func TestClient_CallTool_LaterEnvelopeArtifactIsValidated(t *testing.T) {
 	clientRead, serverWrite := io.Pipe()
 	serverRead, clientWrite := io.Pipe()
-	c := &Client{name: "multiitem", stdin: clientWrite, stdout: bufio.NewReader(clientRead), lineCh: make(chan lineResult, 10), done: make(chan struct{}), writeCh: make(chan *queuedRequest, 2), writeDone: make(chan struct{}), closed: make(chan struct{}), pending: make(map[int]chan callResponse), timeout: 5 * time.Second}
+	c := &Client{name: "multiitem", stdin: clientWrite, stdout: bufio.NewReader(clientRead), done: make(chan struct{}), writeCh: make(chan *queuedRequest, 2), writeDone: make(chan struct{}), closed: make(chan struct{}), pending: make(map[int]chan callResponse), timeout: 5 * time.Second}
 	go c.readLoop()
 	go c.writeLoop()
 	defer func() {
@@ -171,7 +170,7 @@ func TestClient_CallTool_AggregateArtifactCapAcrossEnvelopes(t *testing.T) {
 	}
 	clientRead, serverWrite := io.Pipe()
 	serverRead, clientWrite := io.Pipe()
-	c := &Client{name: "multiitem", stdin: clientWrite, stdout: bufio.NewReader(clientRead), lineCh: make(chan lineResult, 10), done: make(chan struct{}), writeCh: make(chan *queuedRequest, 2), writeDone: make(chan struct{}), closed: make(chan struct{}), pending: make(map[int]chan callResponse), timeout: 5 * time.Second}
+	c := &Client{name: "multiitem", stdin: clientWrite, stdout: bufio.NewReader(clientRead), done: make(chan struct{}), writeCh: make(chan *queuedRequest, 2), writeDone: make(chan struct{}), closed: make(chan struct{}), pending: make(map[int]chan callResponse), timeout: 5 * time.Second}
 	go c.readLoop()
 	go c.writeLoop()
 	defer func() {

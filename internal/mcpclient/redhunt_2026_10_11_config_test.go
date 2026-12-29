@@ -211,7 +211,7 @@ func redHuntConfigPipeClient(t *testing.T, name string, timeout time.Duration) (
 	serverRead, clientWrite := io.Pipe()
 	c := &Client{
 		name: name, stdin: clientWrite, stdout: bufio.NewReader(clientRead),
-		lineCh: make(chan lineResult, 10), done: make(chan struct{}),
+		done:    make(chan struct{}),
 		writeCh: make(chan *queuedRequest, 4), writeDone: make(chan struct{}),
 		replyCh: make(chan []byte, serverReplyQueue),
 		closed:  make(chan struct{}), pending: make(map[int]chan callResponse),
@@ -431,7 +431,7 @@ func TestRED_PingFloodDoesNotStarveClientRequests(t *testing.T) {
 	serverRead, clientWrite := io.Pipe()
 	c := &Client{
 		name: "flood", stdin: clientWrite, stdout: bufio.NewReader(clientRead),
-		lineCh: make(chan lineResult, 10), done: make(chan struct{}),
+		done:    make(chan struct{}),
 		writeCh: make(chan *queuedRequest, 32), writeDone: make(chan struct{}),
 		replyCh: make(chan []byte, serverReplyQueue),
 		closed:  make(chan struct{}), pending: make(map[int]chan callResponse),
