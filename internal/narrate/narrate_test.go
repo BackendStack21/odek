@@ -25,14 +25,6 @@ func TestNarrator_Disabled(t *testing.T) {
 	}
 }
 
-func TestNarrator_ThinkingMessage_Offline(t *testing.T) {
-	n := New(true)
-	msg := n.ThinkingMessage("I should read the config file first")
-	if msg == "" {
-		t.Error("expected non-empty thinking fallback")
-	}
-}
-
 func TestNarrator_AllFallbackTools(t *testing.T) {
 	n := New(true)
 	tools := []string{"read_file", "write_file", "shell", "search_files", "delegate_tasks", "browser", "memory", "unknown_tool_xyz"}
@@ -41,21 +33,6 @@ func TestNarrator_AllFallbackTools(t *testing.T) {
 		if msg == "" {
 			t.Errorf("tool %q: expected non-empty fallback", name)
 		}
-	}
-}
-
-func TestNarrator_ThinkingMessage_WithContent(t *testing.T) {
-	n := New(true)
-	msg := n.ThinkingMessage("I should read the config first")
-	if msg != "🤔 Thinking..." {
-		t.Errorf("expected thinking message, got: %q", msg)
-	}
-}
-
-func TestNarrator_ThinkingMessage_EmptyContent(t *testing.T) {
-	n := New(true)
-	if msg := n.ThinkingMessage(""); msg != "" {
-		t.Errorf("expected empty for empty thought, got: %q", msg)
 	}
 }
 

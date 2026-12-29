@@ -739,24 +739,6 @@ func TestNew_NoProjectFileOptOut(t *testing.T) {
 	}
 }
 
-func TestExpandHome(t *testing.T) {
-	home := os.Getenv("HOME")
-	if home == "" {
-		t.Skip("HOME not set")
-	}
-	got := expandHome("~/projects/test")
-	expected := home + "/projects/test"
-	if got != expected {
-		t.Errorf("expandHome = %q, want %q", got, expected)
-	}
-	if got := expandHome("/absolute/path"); got != "/absolute/path" {
-		t.Errorf("expandHome(/absolute) = %q", got)
-	}
-	if got := expandHome("./relative"); got != "./relative" {
-		t.Errorf("expandHome(./relative) = %q", got)
-	}
-}
-
 func TestAgent_Close_NoCleanup(t *testing.T) {
 	agent := &Agent{}
 	if err := agent.Close(); err != nil {

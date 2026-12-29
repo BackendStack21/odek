@@ -9,7 +9,7 @@ The full, maintained threat model is `docs/SECURITY.md` in this repository. Read
 - Trusted: the operator, `~/.odek/config.json`, `~/.odek/secrets.env`, CLI flags and `ODEK_*` env vars.
 
 ## Components that matter most / least
-- Highest priority: `internal/danger` (shell danger classifier — parses shell syntax and must fail closed), `internal/guard` and tool-call approval flow, `internal/sandbox` (Docker isolation), `internal/tool` (native tools, path handling, SSRF/egress checks), `internal/config` (trust split between global and project config), `internal/ws` / `internal/transport` and `cmd/odek` serve handlers (auth on the Web UI/API), `internal/telegram` (sender allowlist), `internal/mcp` / `internal/mcpclient`, `internal/pathutil`, `internal/fsatomic`, `internal/redact`.
+- Highest priority: `internal/danger` (shell danger classifier — parses shell syntax and must fail closed), `internal/guard` and tool-call approval flow, `internal/sandbox` (Docker isolation), `internal/tool` (native tools, path handling, SSRF/egress checks), `internal/config` (trust split between global and project config), `internal/transport` and `cmd/odek` serve handlers (auth on the Web UI/API), `internal/telegram` (sender allowlist), `internal/mcp` / `internal/mcpclient`, `internal/pathutil`, `internal/fsatomic`, `internal/redact`.
 - Medium: `internal/memory` (taint tracking), `internal/skills` (provenance gate), `internal/session`, `internal/schedule`, `internal/bgproc`.
 - Out of scope: `docs/` site assets, `scripts/`, `tests/` fixtures, `internal/eval`, the LLM providers themselves.
 

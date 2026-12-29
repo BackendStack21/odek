@@ -1365,22 +1365,6 @@ func (c *Client) readLoop() {
 	}
 }
 
-// readLine reads a single line with context-based timeout.
-// Uses the single-reader goroutine (readLoop) so no goroutine leaks on context
-// cancellation — the goroutine is owned by the connection, not the RPC call.
-func (c *Client) readLine(ctx context.Context) (string, error) {
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case r, ok := <-c.lineCh:
-		if !ok {
-			// Channel closed — reader goroutine exited (process gone)
-			return "", io.EOF
-		}
-		return r.line, r.err
-	}
-}
-
 // ── Platform helpers (replaces os.Environ for testing) ──────────────────
 
 // osEnviron is os.Environ, swapped in tests.

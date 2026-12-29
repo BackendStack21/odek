@@ -38,7 +38,7 @@ func TestHandleSessionList_DoesNotLeakAuthTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler := handleSessionList(store)
+	handler := handleSessionListPaged(store)
 	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
 	w := httptest.NewRecorder()
 	handler(w, req)

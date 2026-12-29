@@ -216,7 +216,6 @@ internal/
   runtimelog/                 Runtime log store (replaces the retired ~/.odek/serve.log) with retention
   schedule/                   Cron-style scheduler: cronexpr, store, scheduler (global-only surface)
   transport/                  Shared HTTP transport with connection pooling
-  ws/                         RFC 6455 WebSocket framing
 docs/                         Documentation (CLI, API, CONFIG, MCP, EXTENSIONS, MEMORY, PLANNING, TELEGRAM, SECURITY, etc.)
 ```
 

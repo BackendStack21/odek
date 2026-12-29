@@ -3224,24 +3224,6 @@ func photoVisionPrompt(caption string) string {
 	return "Describe this image in detail. Include any visible text, objects, people, and notable details."
 }
 
-// photoVisionMessage builds the user-role message injected into the agent after
-// the vision model extracts a description. description is expected to already be
-// wrapped in <untrusted_content> boundaries by the vision tool. When a caption
-// is present it is surfaced as the user's request so the agent answers it.
-func photoVisionMessage(caption, description string) string {
-	if caption != "" {
-		return fmt.Sprintf(
-			"The user sent an image with this message:\n%s\n\n"+
-				"A local vision model extracted this description of the image:\n%s\n\n"+
-				"Use the description to respond to the user's message.",
-			wrapUntrusted(context.Background(), "telegram:photo:caption", caption), description)
-	}
-	return fmt.Sprintf(
-		"The user sent an image (no caption). A local vision model extracted this description:\n%s\n\n"+
-			"Respond appropriately — e.g. summarize what's in the image.",
-		description)
-}
-
 // telegramTextMessage builds the user-role content for an incoming Telegram
 // text message. Direct messages are kept as-is so the operator's typed intent
 // is treated normally; forwarded messages cross an external trust boundary, so

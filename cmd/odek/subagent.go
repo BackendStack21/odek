@@ -463,25 +463,6 @@ func (t *subagentTelemetryWriter) emitProgress(tool string) {
 	t.emit(rec)
 }
 
-// emitFinished reports the terminal lifecycle record with the final
-// estimated cost. The cost rides the same /api/usage math over the
-// engine's provider-reported token totals and is omitted when no price
-// side is configured — the wire never emits a fabricated $0.
-func (t *subagentTelemetryWriter) emitFinished(status string, iterations int, durationSeconds float64, tokensUsed int) {
-	rec := map[string]any{
-		"type":        "subagent_finished",
-		"status":      status,
-		"iterations":  iterations,
-		"duration_s":  durationSeconds,
-		"tokens_used": tokensUsed,
-	}
-	if t.wire.Usage != nil && t.wire.Cost.configured() {
-		in, out := t.wire.Usage()
-		rec["cost_usd"] = t.wire.Cost.estimate(in, out)
-	}
-	t.emit(rec)
-}
-
 // ── Wire additions ────────────────────────
 
 // subagentWireBudget is the child's effective post-resolution budget block

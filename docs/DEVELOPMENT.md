@@ -48,9 +48,6 @@ internal/
   resource/
     resource.go               @-reference resolver (files, sessions)
     resource_test.go          Parse, resolve, search tests
-  ws/
-    ws.go                     RFC 6455 WebSocket framing (compact, stdlib-only)
-    ws_test.go                Handshake, framing, ping/pong tests
   transport/
     client.go                 Tuned HTTP transport with connection pooling
     client_test.go            Pool config tests (keep-alives, idle timeouts)
@@ -274,7 +271,6 @@ CI (`.github/workflows/test.yml`) runs the unit suite under `-race` on every pus
 | `internal/session` | Session CRUD, trim, cleanup, list, latest, fallback scan, corrupt data, path-traversal protection, concurrent safety, atomic writes, audit log roundtrip |
 | `internal/sandbox` | Image resolution, `docker run` argument construction (security defaults, forbidden-mount filtering), nested-path file injection, build-from-Dockerfile caching |
 | `internal/tool` | Registry CRUD, duplicate detection, ClarifyTool full surface |
-| `internal/ws` | WebSocket constant verification |
 | `internal/resource` | @-reference parsing, file resolution, session resolution, security |
 | `internal/render` | Terminal output, no-color mode, nil safety, tool call/result rendering |
 | `internal/danger` | Command classification across 12 risk classes (incl. `network_upload` and fail-closed `unknown`), compound commands, wrapper grammar, repo-aware git rule, read ledger, secret reads, allow/denylist position matching, display sanitization, classifier-bypass attempts, fuzz invariants, approver friction |
@@ -285,10 +281,9 @@ CI (`.github/workflows/test.yml`) runs the unit suite under `-race` on every pus
 
 ## Key packages
 
-### Web UI (`cmd/odek/serve.go` + `internal/ws/ws.go` + `cmd/odek/ui/index.html`)
+### Web UI (`cmd/odek/serve.go` + `cmd/odek/ui/index.html`)
 
-- **serve.go**: HTTP server with embedded WebSocket handler, `@` resource API, session list API
-- **ws/ws.go**: Zero-dependency RFC 6455 WebSocket. Handles upgrade, text frames, close, ping/pong
+- **serve.go**: HTTP server with WebSocket handler (`golang.org/x/net/websocket`), `@` resource API, session list API
 - **ui/index.html + app.js + js/ + style.css**: Vanilla JS + CSS SPA, split into native ES modules (`ui/js/`, no build step). Streaming, collapsible tool blocks, `@` autocomplete, session sidebar
 
 See [docs/WEBUI.md](WEBUI.md) for the WebSocket protocol and full documentation.

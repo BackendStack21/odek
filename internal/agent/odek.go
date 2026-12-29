@@ -41,6 +41,7 @@ import (
 	"github.com/BackendStack21/odek/internal/memory"
 	"github.com/BackendStack21/odek/internal/memory/extended"
 	"github.com/BackendStack21/odek/internal/narrate"
+	"github.com/BackendStack21/odek/internal/pathutil"
 	"github.com/BackendStack21/odek/internal/render"
 	"github.com/BackendStack21/odek/internal/runtimelog"
 	"github.com/BackendStack21/odek/internal/session"
@@ -638,7 +639,7 @@ func New(cfg Config) (_ *Agent, setupErr error) {
 		sm = cfg.SkillManager
 		if sm == nil {
 			sm = skills.NewSkillManager(
-				expandHome("~/.odek/skills"),
+				pathutil.ExpandHomeOrRaw("~/.odek/skills"),
 				"./.odek/skills",
 			)
 		}
@@ -707,7 +708,7 @@ func New(cfg Config) (_ *Agent, setupErr error) {
 	// Create memory manager
 	memoryDir := cfg.MemoryDir
 	if memoryDir == "" {
-		memoryDir = expandHome("~/.odek/memory")
+		memoryDir = pathutil.ExpandHomeOrRaw("~/.odek/memory")
 	}
 	memoryManager := memory.NewMemoryManager(memoryDir, client, cfg.MemoryConfig)
 
@@ -1562,17 +1563,6 @@ func shouldRegisterTool(name string, filter ToolFilterConfig) bool {
 		}
 	}
 	return true
-}
-
-// expandHome replaces the leading ~/ with the user's home directory.
-func expandHome(path string) string {
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			return strings.Replace(path, "~/", home+"/", 1)
-		}
-	}
-	return path
 }
 
 // PartialResponseError identifies an incomplete model response. Run returns

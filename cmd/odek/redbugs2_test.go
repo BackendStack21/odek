@@ -124,8 +124,8 @@ func TestRED_SessionSearchSearchesWholeStore(t *testing.T) {
 // func, making /api/cancel a silent no-op while the newer prompt runs.
 func TestRED_PromptCancelSurvivesEarlierPromptFinishing(t *testing.T) {
 	calledSecond := false
-	unregisterFirst := registerPromptCancel("red-b3-sess", func() {})   // prompt 1 starts
-	registerPromptCancel("red-b3-sess", func() { calledSecond = true }) // prompt 2 starts
+	unregisterFirst := registerPromptCancel("red-b3-sess", func() {})                       // prompt 1 starts
+	unregisterSecond := registerPromptCancel("red-b3-sess", func() { calledSecond = true }) // prompt 2 starts
 
 	unregisterFirst() // prompt 1 finishes first — must remove ONLY its own registration
 
@@ -135,7 +135,7 @@ func TestRED_PromptCancelSurvivesEarlierPromptFinishing(t *testing.T) {
 	if !calledSecond {
 		t.Fatal("cancelPrompt did not invoke the second (live) prompt's cancel function")
 	}
-	unregisterPromptCancel("red-b3-sess")
+	unregisterSecond()
 	if cancelPrompt("red-b3-sess") {
 		t.Error("cancelPrompt should report false once the live prompt unregisters")
 	}

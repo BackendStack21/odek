@@ -27,7 +27,6 @@ const MaxProcessIDBytes = 96
 
 // Record mirrors the stable odek.log/v1 JSONL fields. Unknown fields are ignored.
 type Record = runtimelog.Record
-type ErrorInfo = runtimelog.ErrorInfo
 
 type Filter struct {
 	Level                                                string

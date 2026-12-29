@@ -18,6 +18,7 @@ import (
 
 	"github.com/BackendStack21/odek/internal/events"
 	"github.com/BackendStack21/odek/internal/flock"
+	"github.com/BackendStack21/odek/internal/pathutil"
 	"github.com/BackendStack21/odek/internal/redact"
 )
 
@@ -111,7 +112,7 @@ func OpenWithOptions(opts Options) (*Logger, error) {
 	if path == "" {
 		return nil, fmt.Errorf("runtime log path is required")
 	}
-	path, err := expandHome(path)
+	path, err := pathutil.ExpandHome(path)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +167,7 @@ var sharedLoggers = map[string]*sharedLogger{}
 // Acquire returns the one writer for a configured path within this process.
 // Each owner must call release exactly once; the final release drains/closes it.
 func Acquire(opts Options) (*Logger, func(), error) {
-	path, err := expandHome(opts.Path)
+	path, err := pathutil.ExpandHome(opts.Path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -197,20 +198,6 @@ func Acquire(opts Options) (*Logger, func(), error) {
 	sharedLoggers[key] = entry
 	sharedMu.Unlock()
 	return l, releaseFor(key, l), nil
-}
-
-func expandHome(path string) (string, error) {
-	if path != "~" && !strings.HasPrefix(path, "~/") {
-		return path, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	if path == "~" {
-		return home, nil
-	}
-	return filepath.Join(home, strings.TrimPrefix(path, "~/")), nil
 }
 
 func releaseFor(key string, l *Logger) func() {
