@@ -1022,151 +1022,122 @@ done:
 		// task phrase (e.g. "odek run 'hello' --deliver"). This allows flags
 		// without values to be placed anywhere on the command line. Anything
 		// else flag-shaped is a hard error — it must never leak into the task.
-		for j := 0; j < len(taskArgs); j++ {
-			switch taskArgs[j] {
-			case "--deliver":
-				f.Deliver = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--sandbox":
-				f.Sandbox = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--no-sandbox":
-				f.Sandbox = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--session":
-				f.Session = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--no-color":
-				f.NoColor = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--no-agents":
-				f.NoAgents = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--prompt-caching":
-				f.PromptCaching = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--no-prompt-caching":
-				f.PromptCaching = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--stream":
-				f.Stream = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--no-stream":
-				f.Stream = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--compaction":
-				f.Compaction = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--no-compaction":
-				f.Compaction = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--announce-budget":
-				f.AnnounceBudget = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--no-announce-budget":
-				f.AnnounceBudget = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--planning":
-				f.Planning = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--no-planning":
-				f.Planning = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--sandbox-readonly":
-				f.SandboxReadonly = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--memory-extended-enabled":
-				f.MemoryExtendedEnabled = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-scan-memory":
-				f.GuardScanMemory = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-no-scan-memory":
-				f.GuardScanMemory = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-scan-system-prompt":
-				f.GuardScanSystemPrompt = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-no-scan-system-prompt":
-				f.GuardScanSystemPrompt = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-scan-mcp":
-				f.GuardScanMCP = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-no-scan-mcp":
-				f.GuardScanMCP = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-scan-skills":
-				f.GuardScanSkills = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-no-scan-skills":
-				f.GuardScanSkills = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-scan-tool-outputs":
-				f.GuardScanToolOutputs = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-no-scan-tool-outputs":
-				f.GuardScanToolOutputs = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-scan-telegram":
-				f.GuardScanTelegram = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-no-scan-telegram":
-				f.GuardScanTelegram = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-fallback":
-				f.GuardFallbackToLocal = boolPtr(true)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			case "--guard-no-fallback":
-				f.GuardFallbackToLocal = boolPtr(false)
-				taskArgs = append(taskArgs[:j], taskArgs[j+1:]...)
-				j--
-			default:
-				// Unknown flag-shaped token after the task starts: hard error.
-				// Silently leaving it in the task is what let a drifted
-				// `--interaction-mode` end up prepended to a prompt.
-				if isFlagLike(taskArgs[j]) {
-					return f, unknownFlagError(taskArgs[j])
-				}
+		kept := make([]string, 0, len(taskArgs))
+		for _, tok := range taskArgs {
+			if applyRunBoolFlag(tok, &f) {
+				continue
 			}
+			// Unknown flag-shaped token after the task starts: hard error.
+			// Silently leaving it in the task is what let a drifted
+			// `--interaction-mode` end up prepended to a prompt.
+			if isFlagLike(tok) {
+				return f, unknownFlagError(tok)
+			}
+			kept = append(kept, tok)
 		}
+		taskArgs = kept
 	}
 	f.Task = strings.Join(taskArgs, " ")
 	if f.Task == "" {
 		return f, errNoTask
 	}
 	return f, nil
+}
+
+// applyRunBoolFlag parses a standalone boolean flag for `odek run` / `odek continue`.
+// Keeping the full list in one place prevents pre-task and post-task parsing from drifting.
+func applyRunBoolFlag(flag string, f *runFlags) bool {
+	switch flag {
+	case "--deliver":
+		f.Deliver = boolPtr(true)
+	case "--sandbox":
+		f.Sandbox = boolPtr(true)
+	case "--no-sandbox":
+		f.Sandbox = boolPtr(false)
+	case "--session":
+		f.Session = boolPtr(true)
+	case "--no-color":
+		f.NoColor = boolPtr(true)
+	case "--no-agents":
+		f.NoAgents = boolPtr(true)
+	case "--prompt-caching":
+		f.PromptCaching = boolPtr(true)
+	case "--no-prompt-caching":
+		f.PromptCaching = boolPtr(false)
+	case "--stream":
+		f.Stream = boolPtr(true)
+	case "--no-stream":
+		f.Stream = boolPtr(false)
+	case "--compaction":
+		f.Compaction = boolPtr(true)
+	case "--no-compaction":
+		f.Compaction = boolPtr(false)
+	case "--announce-budget":
+		f.AnnounceBudget = boolPtr(true)
+	case "--no-announce-budget":
+		f.AnnounceBudget = boolPtr(false)
+	case "--planning":
+		f.Planning = boolPtr(true)
+	case "--no-planning":
+		f.Planning = boolPtr(false)
+	case "--events-include-args":
+		f.EventsIncludeArgs = boolPtr(true)
+	case "--sandbox-readonly":
+		f.SandboxReadonly = boolPtr(true)
+	case "--memory-extended-enabled":
+		f.MemoryExtendedEnabled = boolPtr(true)
+	case "--memory-extended-associations-enabled":
+		f.MemoryExtendedAssociationsEnabled = boolPtr(true)
+	case "--memory-extended-associations-disabled":
+		f.MemoryExtendedAssociationsEnabled = boolPtr(false)
+	case "--memory-extended-proactive-return-after-break":
+		f.MemoryExtendedProactiveReturnAfterBreak = boolPtr(true)
+	case "--memory-extended-no-proactive-return-after-break":
+		f.MemoryExtendedProactiveReturnAfterBreak = boolPtr(false)
+	case "--memory-extended-style-mirroring-enabled":
+		f.MemoryExtendedStyleMirroringEnabled = boolPtr(true)
+	case "--memory-extended-style-mirroring-disabled":
+		f.MemoryExtendedStyleMirroringEnabled = boolPtr(false)
+	case "--memory-extended-anaphora-resolution-enabled":
+		f.MemoryExtendedAnaphoraResolutionEnabled = boolPtr(true)
+	case "--memory-extended-anaphora-resolution-disabled":
+		f.MemoryExtendedAnaphoraResolutionEnabled = boolPtr(false)
+	case "--memory-extended-follow-up-anticipation-enabled":
+		f.MemoryExtendedFollowUpAnticipationEnabled = boolPtr(true)
+	case "--memory-extended-follow-up-anticipation-disabled":
+		f.MemoryExtendedFollowUpAnticipationEnabled = boolPtr(false)
+	case "--guard-scan-memory":
+		f.GuardScanMemory = boolPtr(true)
+	case "--guard-no-scan-memory":
+		f.GuardScanMemory = boolPtr(false)
+	case "--guard-scan-system-prompt":
+		f.GuardScanSystemPrompt = boolPtr(true)
+	case "--guard-no-scan-system-prompt":
+		f.GuardScanSystemPrompt = boolPtr(false)
+	case "--guard-scan-mcp":
+		f.GuardScanMCP = boolPtr(true)
+	case "--guard-no-scan-mcp":
+		f.GuardScanMCP = boolPtr(false)
+	case "--guard-scan-skills":
+		f.GuardScanSkills = boolPtr(true)
+	case "--guard-no-scan-skills":
+		f.GuardScanSkills = boolPtr(false)
+	case "--guard-scan-tool-outputs":
+		f.GuardScanToolOutputs = boolPtr(true)
+	case "--guard-no-scan-tool-outputs":
+		f.GuardScanToolOutputs = boolPtr(false)
+	case "--guard-scan-telegram":
+		f.GuardScanTelegram = boolPtr(true)
+	case "--guard-no-scan-telegram":
+		f.GuardScanTelegram = boolPtr(false)
+	case "--guard-fallback":
+		f.GuardFallbackToLocal = boolPtr(true)
+	case "--guard-no-fallback":
+		f.GuardFallbackToLocal = boolPtr(false)
+	default:
+		return false
+	}
+	return true
 }
 
 // ── REPL Flag Parsing ──────────────────────────────────────────────────
@@ -1210,71 +1181,47 @@ func parseReplFlags(args []string) (replFlags, error) {
 
 	i := 0
 	for i < len(args) {
-		if i == len(args)-1 {
-			// Last arg — can only be a boolean flag (no value pair needed).
-			// Must cover every boolean the main switch knows, or a trailing
-			// form like `odek repl --stream` is silently ignored.
-			switch args[i] {
-			case "--sandbox":
-				f.Sandbox = boolPtr(true)
-			case "--no-sandbox":
-				f.Sandbox = boolPtr(false)
-			case "--sandbox-readonly":
-				f.SandboxReadonly = boolPtr(true)
-			case "--prompt-caching":
-				f.PromptCaching = boolPtr(true)
-			case "--no-prompt-caching":
-				f.PromptCaching = boolPtr(false)
-			case "--stream":
-				f.Stream = boolPtr(true)
-			case "--no-stream":
-				f.Stream = boolPtr(false)
-			case "--compaction":
-				f.Compaction = boolPtr(true)
-			case "--no-compaction":
-				f.Compaction = boolPtr(false)
-			case "--announce-budget":
-				f.AnnounceBudget = boolPtr(true)
-			case "--no-announce-budget":
-				f.AnnounceBudget = boolPtr(false)
-			case "--planning":
-				f.Planning = boolPtr(true)
-			case "--no-planning":
-				f.Planning = boolPtr(false)
-			default:
-				if isFlagLike(args[i]) {
-					return f, leadingFlagError(args[i])
-				}
+		needVal := func() (string, error) {
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s requires a value", args[i])
 			}
-			break
+			v := args[i+1]
+			i += 2
+			return v, nil
 		}
 		switch args[i] {
 		case "--id":
-			f.ID = args[i+1]
-			i += 2
-		case "--model":
-			f.Model = args[i+1]
-			i += 2
-		case "--thinking":
-			if i+1 >= len(args) {
-				return f, fmt.Errorf("--thinking requires a value")
+			v, err := needVal()
+			if err != nil {
+				return f, err
 			}
-			level, err := parseThinkingArg(args[i+1])
+			f.ID = v
+		case "--model":
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.Model = v
+		case "--thinking":
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			level, err := parseThinkingArg(v)
 			if err != nil {
 				return f, err
 			}
 			f.Thinking = level
-			i += 2
 		case "--thinking-budget":
-			if i+1 >= len(args) {
-				return f, fmt.Errorf("--thinking-budget requires a value")
+			v, err := needVal()
+			if err != nil {
+				return f, err
 			}
-			n, err := parseNonNegativeIntFlag("--thinking-budget", args[i+1])
+			n, err := parseNonNegativeIntFlag("--thinking-budget", v)
 			if err != nil {
 				return f, err
 			}
 			f.ThinkingBudget = n
-			i += 2
 		case "--sandbox":
 			f.Sandbox = boolPtr(true)
 			i++
@@ -1282,32 +1229,56 @@ func parseReplFlags(args []string) (replFlags, error) {
 			f.Sandbox = boolPtr(false)
 			i++
 		case "--sandbox-image":
-			f.SandboxImage = args[i+1]
-			i += 2
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.SandboxImage = v
 		case "--sandbox-network":
-			f.SandboxNetwork = args[i+1]
-			i += 2
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.SandboxNetwork = v
 		case "--sandbox-readonly":
 			f.SandboxReadonly = boolPtr(true)
 			i++
 		case "--sandbox-memory":
-			f.SandboxMemory = args[i+1]
-			i += 2
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.SandboxMemory = v
 		case "--sandbox-cpus":
-			f.SandboxCPUs = args[i+1]
-			i += 2
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.SandboxCPUs = v
 		case "--sandbox-pids-limit":
-			f.SandboxPidsLimit = args[i+1]
-			i += 2
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.SandboxPidsLimit = v
 		case "--sandbox-networks":
-			f.SandboxNetworks = config.SplitList(args[i+1])
-			i += 2
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.SandboxNetworks = config.SplitList(v)
 		case "--sandbox-compose":
-			f.SandboxComposeProject = args[i+1]
-			i += 2
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.SandboxComposeProject = v
 		case "--sandbox-user":
-			f.SandboxUser = args[i+1]
-			i += 2
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.SandboxUser = v
 		case "--prompt-caching":
 			f.PromptCaching = boolPtr(true)
 			i++
@@ -1339,8 +1310,11 @@ func parseReplFlags(args []string) (replFlags, error) {
 			f.Planning = boolPtr(false)
 			i++
 		case "--interaction-mode":
-			f.InteractionMode = args[i+1]
-			i += 2
+			v, err := needVal()
+			if err != nil {
+				return f, err
+			}
+			f.InteractionMode = v
 		default:
 			// Unknown flags are a hard error: silently skipping a
 			// typo'd flag leaves the operator believing it took effect.
@@ -1370,7 +1344,8 @@ func printUsage() {
   odek mcp [--sandbox]
   odek telegram
   odek schedule <list|add|rm|enable|disable|run|next|daemon>
-  odek memory <list|promote <session_id>>
+  odek memory <list|promote <session_id>|discard <session_id>|facts|extended>
+  odek audit [session_id]
   odek cleanup [--dry-run]
   odek logs [filters] [--follow] [--json]
   odek upgrade [--check] [--skip-signature]
@@ -1410,10 +1385,10 @@ Commands:
                        Subcommands: list, add, rm, enable, disable, run, next, daemon
                        The daemon (or the Telegram bot) fires jobs and delivers
                        results to stdout, a log, or a Telegram chat.
-  memory              Review and promote past-session memory episodes
-                       list: show episodes excluded from recall (untrusted)
-                       promote <session_id>: approve one so it can be recalled.
+  memory              Manage memory episodes, facts, and extended memory
+                       Subcommands: list, promote, discard, facts, extended
                        Human-gated on purpose — not available to the agent.
+  audit               Inspect per-turn untrusted-ingest and divergence audit logs
   cleanup             One-shot storage sweep of ~/.odek (sessions, audit,
                        plans, skill skips, log rotation). --dry-run previews.
   logs                Read retained operational logs without starting the logger.

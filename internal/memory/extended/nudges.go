@@ -244,7 +244,11 @@ func parseNudges(resp string, maxN int) []Nudge {
 			continue
 		}
 		if len(text) > maxNudgeTextChars {
-			text = text[:maxNudgeTextChars]
+			cut := maxNudgeTextChars
+			for cut > 0 && text[cut]&0xc0 == 0x80 {
+				cut--
+			}
+			text = text[:cut]
 		}
 		out = append(out, Nudge{Text: text, Kind: r.Kind, SourceAtomIDs: r.SourceAtomIDs})
 		if len(out) >= maxN {

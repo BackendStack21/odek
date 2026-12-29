@@ -607,11 +607,11 @@ func (t *writeFileTool) Call(argsJSON string) (string, error) {
 		return jsonError(err.Error())
 	}
 
-	// Preserve the original file's mode when overwriting, so a temp file
-	// created with default permissions does not change the accessibility
-	// of an existing file (e.g., making a 0640 file world-readable).
+	// Preserve the original file's mode when overwriting a regular file, so a
+	// temp file created with default permissions does not widen permissions
+	// (e.g., making a 0640 file world-readable) or inherit a symlink target's mode.
 	var origMode os.FileMode = 0644
-	if st, err := os.Stat(args.Path); err == nil {
+	if st, err := os.Lstat(args.Path); err == nil && st.Mode().IsRegular() {
 		origMode = st.Mode().Perm()
 	}
 
@@ -1622,6 +1622,46 @@ func confineIfRestricted(restrict bool, path string) error {
 	return err
 }
 
+// resolvePathNoDanglingSymlink resolves symlinks along abs. If abs or a
+// descendant does not exist yet, it resolves the deepest existing ancestor
+// and checks the next missing component with os.Lstat so a dangling symlink
+// (for example, a workspace symlink whose target exists only inside a sandbox
+// container) is rejected instead of falling through as a lexical path.
+func resolvePathNoDanglingSymlink(abs string) (string, error) {
+	cur := abs
+	for cur != "" {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			suffix := strings.TrimPrefix(abs, cur)
+			if suffix == "" {
+				return r, nil
+			}
+			rel := strings.TrimPrefix(suffix, string(filepath.Separator))
+			first := rel
+			if idx := strings.IndexByte(rel, filepath.Separator); idx >= 0 {
+				first = rel[:idx]
+			}
+			if first != "" {
+				probe := filepath.Join(r, first)
+				if fi, lerr := os.Lstat(probe); lerr == nil {
+					if fi.Mode()&os.ModeSymlink != 0 {
+						return "", fmt.Errorf("path traverses dangling symlink %q", probe)
+					}
+					return "", fmt.Errorf("cannot resolve path %q", abs)
+				} else if !os.IsNotExist(lerr) {
+					return "", fmt.Errorf("cannot stat %q: %w", probe, lerr)
+				}
+			}
+			return filepath.Join(r, rel), nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return abs, nil
+}
+
 // confineToCWD resolves path relative to the current working directory and
 // rejects paths that escape the working directory via ".." traversal or are
 // absolute paths outside the CWD. Returns the cleaned absolute path on success.
@@ -1645,30 +1685,12 @@ func confineToCWD(path string) (string, error) {
 
 	// Resolve symlinks so a path that is lexically under CWD but traverses a
 	// symlink cannot escape (e.g., cwd/link -> /etc, cwd/link/file would
-	// resolve to /etc/file). If the full path or an intermediate directory
-	// does not exist yet (common for write_file), walk up to the deepest
-	// existing ancestor, resolve that, and re-attach the missing suffix.
-	// Missing directories cannot be symlinks, so they cannot be used to escape.
-	absResolved := abs
-	resolved := false
-	cur := abs
-	for cur != "/" && cur != "" {
-		if r, err := filepath.EvalSymlinks(cur); err == nil {
-			suffix := strings.TrimPrefix(abs, cur)
-			if suffix == "" {
-				absResolved = r
-			} else {
-				absResolved = r + suffix
-			}
-			resolved = true
-			break
-		}
-		cur = filepath.Dir(cur)
-	}
-	if !resolved {
-		// Nothing resolvable along the path (should not happen in practice,
-		// since / always exists). Fall back to lexical path.
-		absResolved = abs
+	// resolve to /etc/file). Also reject dangling symlinks (e.g., a workspace
+	// symlink pointing to a path that does not exist on the host but may exist
+	// inside a sandbox container).
+	absResolved, err := resolvePathNoDanglingSymlink(abs)
+	if err != nil {
+		return "", fmt.Errorf("path %q: %w", path, err)
 	}
 
 	// Allow paths under ~/.odek/ even when outside CWD — the agent
@@ -1962,8 +1984,8 @@ func (t *globTool) Call(argsJSON string) (result string, err error) {
 		})
 	}
 
-	// Sort by modification time (newest first)
-	sortNewestFirst(matches, func(m globMatch) string { return m.Path }, sortStat)
+	// confinedGlobSkip already sorted paths newest-first using os.Lstat, so
+	// preserve that order without re-stating symlink targets.
 
 	if len(matches) > 0 {
 		contents := make([]string, len(matches))

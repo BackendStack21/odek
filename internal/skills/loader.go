@@ -33,14 +33,7 @@ const MaxSkillFileBytes = 1 * 1024 * 1024 // 1 MiB
 // parseSkillFile reads and parses a single SKILL.md file.
 // Returns nil if the file doesn't exist or can't be parsed.
 func parseSkillFile(path string) *Skill {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil
-	}
-	if info.Size() > MaxSkillFileBytes {
-		return nil
-	}
-	data, err := os.ReadFile(path)
+	data, err := readSkillFileRegular(path)
 	if err != nil {
 		return nil
 	}
@@ -514,9 +507,8 @@ func scanDir(dir string) []Skill {
 			continue
 		}
 		skillPath := filepath.Join(dir, e.Name(), "SKILL.md")
-		// Refuse a symlinked SKILL.md like scanDirCached does: parseSkillFile
-		// follows links and would load content from outside the skills dir.
-		if info, err := os.Lstat(skillPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		// Refuse symlinks, FIFOs, devices, and directories.
+		if info, err := os.Lstat(skillPath); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		s := parseSkillFile(skillPath)
@@ -593,11 +585,25 @@ func FormatAsContext(s Skill) string {
 	return b.String()
 }
 
+func trimUTF8Bytes(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	if limit <= 0 {
+		return ""
+	}
+	cut := limit
+	for cut > 0 && s[cut]&0xc0 == 0x80 {
+		cut--
+	}
+	return s[:cut]
+}
+
 func capSkillBody(body string) string {
 	if len(body) <= MaxSkillBodySize {
 		return body
 	}
-	return body[:MaxSkillBodySize] + "\n[skill body truncated to fit size cap]\n"
+	return trimUTF8Bytes(body, MaxSkillBodySize) + "\n[skill body truncated to fit size cap]\n"
 }
 
 // FormatSkills fences one or more skill bodies for injection. Each body is
@@ -631,11 +637,11 @@ func FormatSkills(list []Skill, maxBytes int) string {
 			room = 0
 		}
 		if len(s.Body) > room {
-			s.Body = s.Body[:room] + notice
+			s.Body = trimUTF8Bytes(s.Body, room) + notice
 		}
 		out := FormatAsContext(s)
 		if len(out) > maxBytes {
-			return out[:maxBytes]
+			return trimUTF8Bytes(out, maxBytes)
 		}
 		return out
 	}

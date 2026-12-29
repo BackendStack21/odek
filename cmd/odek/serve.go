@@ -481,9 +481,10 @@ func serveCmd(args []string) error {
 		switch args[i] {
 		case "--addr":
 			i++
-			if i < len(args) {
-				addr = args[i]
+			if i >= len(args) {
+				return fmt.Errorf("--addr requires a value")
 			}
+			addr = args[i]
 		case "--open":
 			openBrowser = true
 		case "--help", "-h":
@@ -496,46 +497,54 @@ func serveCmd(args []string) error {
 			sandbox = boolPtr(false)
 		case "--sandbox-image":
 			i++
-			if i < len(args) {
-				sandboxImage = args[i]
+			if i >= len(args) {
+				return fmt.Errorf("--sandbox-image requires a value")
 			}
+			sandboxImage = args[i]
 		case "--sandbox-network":
 			i++
-			if i < len(args) {
-				sandboxNetwork = args[i]
+			if i >= len(args) {
+				return fmt.Errorf("--sandbox-network requires a value")
 			}
+			sandboxNetwork = args[i]
 		case "--sandbox-readonly":
 			sandboxReadonly = boolPtr(true)
 		case "--sandbox-memory":
 			i++
-			if i < len(args) {
-				sandboxMemory = args[i]
+			if i >= len(args) {
+				return fmt.Errorf("--sandbox-memory requires a value")
 			}
+			sandboxMemory = args[i]
 		case "--sandbox-compose":
 			i++
-			if i < len(args) {
-				sandboxComposeProject = args[i]
+			if i >= len(args) {
+				return fmt.Errorf("--sandbox-compose requires a value")
 			}
+			sandboxComposeProject = args[i]
 		case "--sandbox-networks":
 			i++
-			if i < len(args) {
-				sandboxNetworks = config.SplitList(args[i])
+			if i >= len(args) {
+				return fmt.Errorf("--sandbox-networks requires a value")
 			}
+			sandboxNetworks = config.SplitList(args[i])
 		case "--sandbox-pids-limit":
 			i++
-			if i < len(args) {
-				sandboxPidsLimit = args[i]
+			if i >= len(args) {
+				return fmt.Errorf("--sandbox-pids-limit requires a value")
 			}
+			sandboxPidsLimit = args[i]
 		case "--sandbox-cpus":
 			i++
-			if i < len(args) {
-				sandboxCPUs = args[i]
+			if i >= len(args) {
+				return fmt.Errorf("--sandbox-cpus requires a value")
 			}
+			sandboxCPUs = args[i]
 		case "--sandbox-user":
 			i++
-			if i < len(args) {
-				sandboxUser = args[i]
+			if i >= len(args) {
+				return fmt.Errorf("--sandbox-user requires a value")
 			}
+			sandboxUser = args[i]
 		case "--prompt-caching":
 			promptCaching = boolPtr(true)
 		case "--no-prompt-caching":
@@ -868,6 +877,8 @@ Flags:
   --no-compaction          Disable rolling compaction
   --announce-budget        Enable parent budget-awareness hints (default: on)
   --no-announce-budget     Disable parent budget-awareness hints
+  --planning               Enable built-in planning tool (default: on)
+  --no-planning            Disable built-in planning tool
   --stream                 Stream LLM responses live to the Web UI (default: on)
   --no-stream              Disable streaming (overrides config/env/default)
   --tool name              Enable a tool for the LLM (repeatable)
@@ -1355,7 +1366,11 @@ func newServeAgent(resolved config.ResolvedConfig, system string, runKey string,
 			recordPlanUsage(ev)
 			serveEvents.add(ev)
 			if ev.Type == events.TypeIterationCompleted || ev.Type == events.TypeBudgetExceeded {
-				sendFn(map[string]any{"type": "runtime_event", "event": ev})
+				frame := map[string]any{"type": "runtime_event", "event": ev}
+				if ev.TurnID != "" {
+					frame["turn_id"] = ev.TurnID
+				}
+				sendFn(frame)
 			}
 		},
 		// Final-answer lifecycle, delivered synchronously so it stays in
@@ -1683,14 +1698,21 @@ func (a *wsTurnAnnotator) end() {
 	a.mu.Unlock()
 }
 
+func (a *wsTurnAnnotator) annotate(m map[string]any) {
+	if existing, ok := m["turn_id"].(string); ok && existing != "" {
+		return
+	}
+	a.mu.Lock()
+	id := a.turnID
+	a.mu.Unlock()
+	if typ, ok := m["type"].(string); ok && id != "" && turnTaggedFrames[typ] {
+		m["turn_id"] = id
+	}
+}
+
 func (a *wsTurnAnnotator) wrap(send func(map[string]any)) func(map[string]any) {
 	return func(m map[string]any) {
-		a.mu.Lock()
-		id := a.turnID
-		a.mu.Unlock()
-		if typ, ok := m["type"].(string); ok && id != "" && turnTaggedFrames[typ] {
-			m["turn_id"] = id
-		}
+		a.annotate(m)
 		send(m)
 	}
 }
@@ -1772,6 +1794,7 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 					connInfo.setLive(sid, true)
 				}
 			}
+			turnTag.annotate(m)
 			return writeWSJSONErr(conn, m)
 		}
 		return writeWSJSONErr(conn, v)
@@ -2417,6 +2440,7 @@ func handlePrompt(
 		}
 		originalSend(frame)
 	}
+	turnBegan := false
 	// This is the shared REST, WebSocket, and wake execution boundary. A
 	// failed turn must not unwind a daemon goroutine and terminate the host.
 	defer func() {
@@ -2437,6 +2461,9 @@ func handlePrompt(
 			}
 			outcomeErr = errors.New("turn failed: internal error")
 			sendError(send, "turn failed: internal error")
+		}
+		if turnBegan && turn != nil {
+			turn.end()
 		}
 		if outcomeErr != nil && requestCtx.Err() != nil {
 			outcomeErr = requestCtx.Err()
@@ -2812,7 +2839,7 @@ func handlePrompt(
 	})
 	if turn != nil {
 		turn.begin(turnID)
-		defer turn.end() // streamed frames stop carrying this id at return
+		turnBegan = true // outer defer calls turn.end() after any panic-recovery sendError
 	}
 
 	// Append user input to buffer (AppendBuffer summarizes raw text).

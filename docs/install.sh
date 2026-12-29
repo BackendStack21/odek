@@ -169,7 +169,7 @@ Odek is installed. Next, set up your provider:
 
   1. odek init --global             # creates ~/.odek/config.json
   2. Add your provider API key, e.g.:
-       "providers": { "openai": { "apiKey": "sk-..." } }
+       "providers": { "openai": { "api_key": "sk-..." } }
   3. odek run "your first task"
      Full guide: https://github.com/BackendStack21/odek/blob/main/GETTING_STARTED.md
 EOF

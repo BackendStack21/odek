@@ -738,6 +738,9 @@ func (u *UI) handleMouse(ev ktui.Event, target any) {
 		if shift && u.sel.active && u.sel.region.contains(ev.X, ev.Y) {
 			u.sel.down = true
 			u.sel.extend(ev.X, ev.Y, u.term.Screen())
+			if u.sel.region.isTranscript {
+				u.transcript.free = true
+			}
 			return
 		}
 		u.sel.clearKeepClicks()
@@ -788,6 +791,10 @@ func (u *UI) handleMouse(ev ktui.Event, target any) {
 		case u.viewer != nil:
 			u.sel.begin(u.findRegion(ev.X, ev.Y), ev.X, ev.Y, clicks, u.term.Screen(), nil)
 		case u.browser.open:
+			if u.form != nil {
+				u.sel.begin(u.findRegion(ev.X, ev.Y), ev.X, ev.Y, clicks, u.term.Screen(), nil)
+				return
+			}
 			if ev.Y == u.browserTop {
 				u.browser.handle(u, ev)
 				return
@@ -813,7 +820,11 @@ func (u *UI) handleMouse(ev ktui.Event, target any) {
 			if clicks == 1 && (target == &u.composer || target == &u.transcript) {
 				pending = func() { u.click(ev) }
 			}
-			u.sel.begin(u.findRegion(ev.X, ev.Y), ev.X, ev.Y, clicks, u.term.Screen(), pending)
+			r := u.findRegion(ev.X, ev.Y)
+			u.sel.begin(r, ev.X, ev.Y, clicks, u.term.Screen(), pending)
+			if u.sel.active && r.isTranscript {
+				u.transcript.free = true
+			}
 		}
 	}
 }

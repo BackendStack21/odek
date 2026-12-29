@@ -1587,9 +1587,23 @@ func tokenizeChecked(input string) ([]string, bool) {
 // whether it is an operator written outside quotes. A quoted ")" is a word
 // that happens to look like the closing parenthesis of a subshell.
 func tokenizeMarked(input string) ([]string, []bool, bool) {
+	tokens, ops, _, unterminated := tokenizeMarkedFull(input)
+	return tokens, ops, unterminated
+}
+
+// tokenizeMarkedFull additionally reports, for each token, whether any byte of
+// the token was quoted or backslash-escaped. In POSIX sh and bash a token with
+// any quoted character can never be recognized as a reserved word.
+func tokenizeMarkedFull(input string) ([]string, []bool, []bool, bool) {
+	return tokenizeMarkedFullOpts(input, false)
+}
+
+// tokenizeMarkedFullOpts is tokenizeMarkedFull with optional preservation of
+// empty quoted tokens (`""` / `”`) so flag-argument alignment stays exact.
+func tokenizeMarkedFullOpts(input string, keepEmpty bool) ([]string, []bool, []bool, bool) {
 	input = strings.TrimSpace(input)
 	if input == "" {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 
 	// Normalize newlines to semicolons. lineBreak remembers which semicolons
@@ -1618,10 +1632,14 @@ func tokenizeMarked(input string) ([]string, []bool, bool) {
 
 	var tokens []string
 	var ops []bool
+	var quoted []bool
 	var current strings.Builder
 	inSingle := false
 	inDouble := false
+	doubleStartLen := 0
+	lastEscapedIdx := -1
 	escapeNext := false
+	tokQuoted := false
 	// parenLit counts parentheses kept inside a word (array literals,
 	// extended globs, an unterminated $( ), and paramDepth the open ${ }
 	// expansions; neither kind of parenthesis is a shell operator.
@@ -1631,21 +1649,28 @@ func tokenizeMarked(input string) ([]string, []bool, bool) {
 	arithBudget := 4*len(input) + 1024
 
 	flush := func() {
-		if current.Len() > 0 {
+		if current.Len() > 0 || (keepEmpty && tokQuoted) {
 			tokens = append(tokens, current.String())
 			ops = append(ops, false)
+			quoted = append(quoted, tokQuoted)
 			current.Reset()
 		}
+		tokQuoted = false
+		lastEscapedIdx = -1
 	}
 	emit := func(op string) {
 		tokens = append(tokens, op)
 		ops = append(ops, true)
+		quoted = append(quoted, false)
+		tokQuoted = false
+		lastEscapedIdx = -1
 	}
 
 	for i := 0; i < len(input); i++ {
 		ch := input[i]
 
 		if escapeNext {
+			lastEscapedIdx = current.Len()
 			current.WriteByte(ch)
 			escapeNext = false
 			continue
@@ -1655,6 +1680,8 @@ func tokenizeMarked(input string) ([]string, []bool, bool) {
 		// character, never a quote opener or the start of another escape.
 		if ch == '\\' && !inSingle && !inDouble && i+1 < len(input) &&
 			(input[i+1] == '\'' || input[i+1] == '"' || input[i+1] == '\\') {
+			tokQuoted = true
+			lastEscapedIdx = current.Len()
 			current.WriteByte(input[i+1])
 			i++
 			continue
@@ -1683,12 +1710,43 @@ func tokenizeMarked(input string) ([]string, []bool, bool) {
 			// word `rm`. Flushing here split them into r,m — letting an
 			// attacker hide a command name from prefix matching. Words are
 			// only broken on unquoted whitespace/operators (handled below).
+			tokQuoted = true
 			inSingle = !inSingle
 			continue
 		}
 
 		if ch == '"' && !inSingle {
-			inDouble = !inDouble
+			tokQuoted = true
+			if !inDouble {
+				inDouble = true
+				doubleStartLen = current.Len()
+			} else {
+				inDouble = false
+				// If a double-quoted span ends with an unescaped, unbraced $VAR
+				// and the next glued byte continues an identifier (e.g.
+				// `"$IFS"push` or `"$a"b`), brace it as `${VAR}` so stripping
+				// the quote does not merge `$IFS` + `push` into `$IFSpush`.
+				nxt := i + 1
+				for nxt < len(input) && (input[nxt] == '"' || input[nxt] == '\'') {
+					nxt++
+				}
+				if nxt < len(input) && isShellVarByte(input[nxt]) && current.Len() > doubleStartLen+1 {
+					cur := current.String()
+					k := len(cur)
+					for k > doubleStartLen && isShellVarByte(cur[k-1]) {
+						k--
+					}
+					if k < len(cur) && k > doubleStartLen && cur[k-1] == '$' && k-1 != lastEscapedIdx && isValidVarName(cur[k:]) {
+						varName := cur[k:]
+						prefix := cur[:k]
+						current.Reset()
+						current.WriteString(prefix)
+						current.WriteByte('{')
+						current.WriteString(varName)
+						current.WriteByte('}')
+					}
+				}
+			}
 			continue
 		}
 
@@ -1705,6 +1763,7 @@ func tokenizeMarked(input string) ([]string, []bool, bool) {
 
 		// An escaped parenthesis is a literal character of the word.
 		if ch == '\\' && i+1 < len(input) && (input[i+1] == '(' || input[i+1] == ')') {
+			tokQuoted = true
 			current.WriteByte(ch)
 			current.WriteByte(input[i+1])
 			i++
@@ -1792,7 +1851,7 @@ func tokenizeMarked(input string) ([]string, []bool, bool) {
 	}
 
 	flush()
-	return tokens, ops, inSingle || inDouble
+	return tokens, ops, quoted, inSingle || inDouble
 }
 
 // commandPosition reports whether the next word of a token stream would start
@@ -3153,10 +3212,10 @@ func normalize(cmd string) (string, []string) {
 }
 
 func normalizeOpts(cmd string, as reading) (string, []string) {
-	unsure := readsDifferently(cmd)
 	cmd = consumeHeredocs(cmd)
-	cmd = joinLineContinuations(cmd)
-	cmd = stripComments(cmd)
+	cmd = joinLineContinuationsOpts(cmd, as.dash)
+	unsure := readsDifferently(cmd)
+	cmd = stripCommentsOpts(cmd, as.dash)
 	cmd = markEmptyKillPatterns(cmd)
 	cmd = decodeANSIC(cmd)
 	cmd = expandIFS(cmd)
@@ -3170,15 +3229,224 @@ func normalizeOpts(cmd string, as reading) (string, []string) {
 	return cmd, subs
 }
 
+// isShellStructuralKeyword reports whether w is a shell reserved word or
+// delimiter token that changes control-flow parsing in findMatchingParenRec.
+// Expansions (brace expansion and $IFS splitting) run after reserved-word
+// recognition in POSIX sh and bash, so they can never synthesize these words
+// as syntax.
+func isShellStructuralKeyword(w string) bool {
+	switch w {
+	case "case", "in", "esac", "[[", "]]", "{", "}",
+		"if", "then", "elif", "else", "while", "until", "do", "done", "fi",
+		"for", "select", "!", "time", "coproc", "function":
+		return true
+	}
+	return false
+}
+
 // expandIFS replaces $IFS / ${IFS} with a literal space. The shell expands
 // $IFS to its default value (space/tab/newline) on word splitting, so
 // `rm$IFS-rf$IFS/` runs as `rm -rf /`. We only expand IFS — other env
 // vars may legitimately hold arbitrary values and replacing them blindly
-// would create false negatives.
-var reIFS = regexp.MustCompile(`\$\{IFS\}|\$IFS\b`)
-
+// would create false negatives. Because reserved words are recognized before
+// parameter expansion in POSIX sh and bash, `$IFS`/`${IFS}` glued immediately
+// before or after a structural keyword (e.g. `${IFS}esac`, `esac$IFS`,
+// `${IFS}in${IFS}]]`) can never synthesize a real keyword; quote the glued
+// keyword without touching ordinary variable names like `$IFSin`/`$IFSesac`,
+// variable names matching keywords like `$in$IFS`, double-quoted `$IFS`, or
+// `${...}` closing braces.
 func expandIFS(cmd string) string {
-	return reIFS.ReplaceAllString(cmd, " ")
+	if !strings.Contains(cmd, "IFS") {
+		return cmd
+	}
+	isWordByte := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	isGlueDelim := func(b byte) bool {
+		return strings.IndexByte(" \t\n;|&()<>'\"$`\\", b) >= 0
+	}
+	isSep := func(b byte) bool {
+		return strings.IndexByte(" \t\n;|&()<>", b) >= 0
+	}
+	oddBackslashesBefore := func(buf []byte, idx int) bool {
+		n := 0
+		for j := idx - 1; j >= 0 && buf[j] == '\\'; j-- {
+			n++
+		}
+		return n%2 == 1
+	}
+
+	type ifsCaseFrame struct {
+		frameDepth int
+		state      byte // 'h'=header word, 'i'=in, 'p'=pattern start, 'c'=pattern cont, 'b'=body
+	}
+	var caseStack []ifsCaseFrame
+	topCase := func(fd int) *ifsCaseFrame {
+		if len(caseStack) > 0 && caseStack[len(caseStack)-1].frameDepth == fd {
+			return &caseStack[len(caseStack)-1]
+		}
+		return nil
+	}
+
+	out := make([]byte, 0, len(cmd)+16)
+	var lex shellLex
+	prevClosedParam := false
+	for i := 0; i < len(cmd); {
+		unquoted := !lex.single && !lex.double
+		nonCmd := lex.inNonCommandFrame()
+		fd := len(lex.frames)
+		if unquoted && !nonCmd {
+			c := cmd[i]
+			if cf := topCase(fd); cf != nil {
+				switch cf.state {
+				case 'h':
+					if !isSep(c) {
+						// Advance over the case subject word (may contain quotes/expansions).
+						for i < len(cmd) && (lex.single || lex.double || len(lex.frames) > fd || !isSep(cmd[i])) {
+							n := lex.advance(cmd, i)
+							out = append(out, cmd[i:i+n]...)
+							i += n
+						}
+						cf.state = 'i'
+						prevClosedParam = false
+						continue
+					}
+				case 'i':
+					if !isSep(c) {
+						if strings.HasPrefix(cmd[i:], "in") && (i+2 == len(cmd) || isSep(cmd[i+2])) {
+							out = append(out, "in"...)
+							i += 2
+							cf.state = 'p'
+							prevClosedParam = false
+							continue
+						}
+						caseStack = caseStack[:len(caseStack)-1]
+					}
+				case 'p', 'c':
+					if c == '(' && cf.state == 'p' {
+						out = append(out, '(')
+						i++
+						cf.state = 'c'
+						prevClosedParam = false
+						continue
+					}
+					if c == ')' {
+						// Case pattern closer `)` must not pop an enclosing `$(...)` frame.
+						out = append(out, ')')
+						i++
+						cf.state = 'b'
+						prevClosedParam = false
+						continue
+					}
+					if cf.state == 'p' && strings.HasPrefix(cmd[i:], "esac") && (i+4 == len(cmd) || isSep(cmd[i+4])) &&
+						(i == 0 || isSep(cmd[i-1])) {
+						out = append(out, "esac"...)
+						i += 4
+						caseStack = caseStack[:len(caseStack)-1]
+						prevClosedParam = false
+						continue
+					}
+					if !isSep(c) && !strings.HasPrefix(cmd[i:], "$IFS") && !strings.HasPrefix(cmd[i:], "${IFS}") {
+						cf.state = 'c'
+					}
+				case 'b':
+					if c == ';' && i+1 < len(cmd) && (cmd[i+1] == ';' || cmd[i+1] == '&') {
+						tlen := 2
+						if i+2 < len(cmd) && cmd[i+1] == ';' && cmd[i+2] == '&' {
+							tlen = 3
+						}
+						out = append(out, cmd[i:i+tlen]...)
+						i += tlen
+						cf.state = 'p'
+						prevClosedParam = false
+						continue
+					}
+					if strings.HasPrefix(cmd[i:], "esac") && (i+4 == len(cmd) || isSep(cmd[i+4])) &&
+						(i == 0 || isSep(cmd[i-1])) {
+						out = append(out, "esac"...)
+						i += 4
+						caseStack = caseStack[:len(caseStack)-1]
+						prevClosedParam = false
+						continue
+					}
+				}
+			}
+			if (topCase(fd) == nil || topCase(fd).state == 'b') &&
+				strings.HasPrefix(cmd[i:], "case") && (i+4 == len(cmd) || isSep(cmd[i+4])) &&
+				(i == 0 || isSep(cmd[i-1])) {
+				out = append(out, "case"...)
+				i += 4
+				caseStack = append(caseStack, ifsCaseFrame{frameDepth: fd, state: 'h'})
+				prevClosedParam = false
+				continue
+			}
+		}
+		if unquoted {
+			ifsLen := 0
+			if strings.HasPrefix(cmd[i:], "${IFS}") {
+				ifsLen = len("${IFS}")
+			} else if strings.HasPrefix(cmd[i:], "$IFS") && (i+4 >= len(cmd) || !isWordByte(cmd[i+4])) {
+				ifsLen = len("$IFS")
+			}
+			if ifsLen > 0 {
+				// Quote an unescaped structural keyword glued immediately before
+				// this IFS token (e.g. `esac$IFS)` → `'esac' )`) in-place.
+				// Never quote inside `${...}`/`$((...))`, after a `}` that just
+				// closed `${...}`, after `$` (variable name like `$in$IFS`), or
+				// after an odd run of backslashes (`\if$IFS`).
+				if !nonCmd && !prevClosedParam {
+					prevEnd := len(out)
+					prevStart := prevEnd
+					for prevStart > 0 && !isGlueDelim(out[prevStart-1]) {
+						prevStart--
+					}
+					if prevStart < prevEnd &&
+						!(prevStart > 0 && out[prevStart-1] == '$') &&
+						!oddBackslashesBefore(out, prevStart) &&
+						isShellStructuralKeyword(string(out[prevStart:prevEnd])) {
+						out = append(out, 0, 0)
+						copy(out[prevStart+1:prevEnd+1], out[prevStart:prevEnd])
+						out[prevStart] = '\''
+						out[prevEnd+1] = '\''
+					}
+				}
+				out = append(out, ' ')
+				i += ifsLen
+				prevClosedParam = false
+				// Quote a structural keyword glued immediately after this IFS
+				// token (e.g. `${IFS}esac`, `${IFS}in${IFS}]]`) without consuming
+				// the next delimiter or `$`. Inside `${...}` / `$((...))` leave
+				// closing braces and tokens unquoted so frame matching stays intact.
+				if !nonCmd {
+					nextStart := i
+					nextEnd := i
+					for nextEnd < len(cmd) && !isGlueDelim(cmd[nextEnd]) {
+						nextEnd++
+					}
+					if nextEnd > nextStart && isShellStructuralKeyword(cmd[nextStart:nextEnd]) {
+						out = append(out, '\'')
+						out = append(out, cmd[nextStart:nextEnd]...)
+						out = append(out, '\'')
+						i = nextEnd
+					}
+				}
+				continue
+			}
+		}
+		prevFrames := len(lex.frames)
+		prevTopKind := byte(0)
+		if prevFrames > 0 {
+			prevTopKind = lex.frames[prevFrames-1].kind
+		}
+		n := lex.advance(cmd, i)
+		prevClosedParam = prevTopKind == '{' && len(lex.frames) < prevFrames
+		for len(caseStack) > 0 && caseStack[len(caseStack)-1].frameDepth > len(lex.frames) {
+			caseStack = caseStack[:len(caseStack)-1]
+		}
+		out = append(out, cmd[i:i+n]...)
+		i += n
+	}
+	return string(out)
 }
 
 // extractSubstitutions pulls out $(...) and `...` substitutions and
@@ -3313,7 +3581,7 @@ func extractSubstitutionsBounded(cmd string, budget *int, arith int, as reading)
 		// $(...) command substitution and <(...) / >(...) process
 		// substitution all run their body as a command. Treat them alike.
 		if i+1 < len(cmd) && (cmd[i] == '$' || cmd[i] == '<' || cmd[i] == '>') && cmd[i+1] == '(' {
-			j, ok := findMatchingParen(cmd, i+2, budget)
+			j, ok := findMatchingParenWithDash(cmd, i+2, budget, as.dash)
 			if *budget < 0 {
 				return out.String(), append(subs, unanalysableSubstitution)
 			}
@@ -3407,6 +3675,9 @@ type reading struct {
 	// silent takes whatever is not an echo of words to print nothing, so that
 	// the next word is the command.
 	silent bool
+	// dash selects POSIX sh/dash parsing for constructs where bash and dash
+	// diverge (such as literal `'` inside `${...}` within `$(( ... ))`).
+	dash bool
 	// echoes, if not nil, is set when opaqueEcho makes, or would have made, a
 	// difference.
 	echoes *bool
@@ -3619,19 +3890,41 @@ func skipCommandOptions(args string) (string, bool) {
 // This mirrors the shell behaviour we need for classification — we are
 // not trying to be a fully accurate shell parser.
 func collapseUnquotedBackslashes(cmd string) string {
-	var out strings.Builder
+	out := make([]byte, 0, len(cmd)+8)
 	killPattern := strings.Contains(cmd, "pkill") || strings.Contains(cmd, "killall") || strings.Contains(cmd, "pgrep")
 	inSingle := false
 	inDouble := false
+	wordStart := -1
+	wordEscaped := false
+	flushWord := func() {
+		if wordStart >= 0 && wordEscaped {
+			end := len(out)
+			if end > wordStart && isShellStructuralKeyword(string(out[wordStart:end])) {
+				out = append(out, 0, 0)
+				copy(out[wordStart+1:end+1], out[wordStart:end])
+				out[wordStart] = '\''
+				out[end+1] = '\''
+			}
+		}
+		wordStart = -1
+		wordEscaped = false
+	}
+	isWordBoundary := func(b byte) bool {
+		return strings.IndexByte(" \t\n\r;|&()<>", b) >= 0
+	}
 	for i := 0; i < len(cmd); i++ {
 		ch := cmd[i]
 		switch {
 		case ch == '\'' && !inDouble:
+			wordStart = -1
+			wordEscaped = false
 			inSingle = !inSingle
-			out.WriteByte(ch)
+			out = append(out, ch)
 		case ch == '"' && !inSingle:
+			wordStart = -1
+			wordEscaped = false
 			inDouble = !inDouble
-			out.WriteByte(ch)
+			out = append(out, ch)
 		case ch == '\\' && !inSingle && i+1 < len(cmd):
 			next := cmd[i+1]
 			if inDouble {
@@ -3641,36 +3934,53 @@ func collapseUnquotedBackslashes(cmd string) string {
 				// other backslash is dropped.
 				switch next {
 				case '\\', '"', '$', '`':
-					out.WriteByte(ch)
+					out = append(out, ch)
 				case '!':
 					// The shell keeps this backslash, and a database
 					// client's \! meta-command is spelled with it.
-					out.WriteByte(ch)
+					out = append(out, ch)
 				default:
 					// The shell keeps the backslash before any other
 					// character too. Only a process-pattern command needs
 					// it: "\w" and "\." are regular expressions there.
 					if killPattern && strings.IndexByte(`wWsSdDbB.`, next) >= 0 {
-						out.WriteByte(ch)
+						out = append(out, ch)
 					}
 				}
-				out.WriteByte(next)
+				out = append(out, next)
 			} else {
 				// Unquoted: drop the backslash, except in front of a quote
 				// character or another backslash. Those stay as an escaped
 				// pair that tokenize turns into the literal character; a
 				// bare quote would open a span and hide the rest.
 				if next == '\'' || next == '"' || next == '\\' {
-					out.WriteByte(ch)
+					wordStart = -1
+					wordEscaped = false
+					out = append(out, ch, next)
+				} else {
+					if wordStart < 0 {
+						wordStart = len(out)
+					}
+					wordEscaped = true
+					out = append(out, next)
 				}
-				out.WriteByte(next)
 			}
 			i++
 		default:
-			out.WriteByte(ch)
+			if !inSingle && !inDouble {
+				if isWordBoundary(ch) {
+					flushWord()
+				} else if wordStart < 0 {
+					wordStart = len(out)
+				}
+			}
+			out = append(out, ch)
 		}
 	}
-	return out.String()
+	if !inSingle && !inDouble {
+		flushWord()
+	}
+	return string(out)
 }
 
 func isKnownCommandName(name string) bool {
@@ -7124,8 +7434,15 @@ func sedRunsShellCode(tokens []string) bool {
 		}
 	}
 	for _, script := range sedScripts(tokens) {
-		if sedScanScript(script, true).exec {
+		scan := sedScanScript(script, true)
+		if scan.exec {
 			return true
+		}
+		for _, flags := range scan.subFlags {
+			flags, _, _ = strings.Cut(flags, "w")
+			if strings.ContainsAny(flags, "eE") {
+				return true
+			}
 		}
 	}
 	// Bare script argument (e.g. sed 's/foo/bar/e'); every operand is checked

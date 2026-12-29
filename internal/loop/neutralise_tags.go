@@ -29,13 +29,23 @@ const (
 // becomes "untrusted·input" as well, so a wrapped body cannot carry a fence
 // opener either.
 func NeutraliseUntrustedLiterals(s string) string {
+	return neutraliseTagLiterals(s, false)
+}
+
+// NeutraliseSubagentInputLiterals neutralises look-alikes of both
+// untrusted_content and untrusted_input boundary tags for sub-agent prompts.
+func NeutraliseSubagentInputLiterals(s string) string {
+	return neutraliseTagLiterals(s, true)
+}
+
+func neutraliseTagLiterals(s string, includeInput bool) string {
 	s = strings.ReplaceAll(s, "untrusted_content", "untrusted·content")
 	s = strings.ReplaceAll(s, "untrusted_input", "untrusted·input")
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(s); {
 		r, sz := utf8.DecodeRuneInString(s[i:])
-		if tagOpener(r) && tagLookalikeAt(s[i+sz:]) {
+		if tagOpener(r) && tagLookalikeAt(s[i+sz:], includeInput) {
 			b.WriteString(s[last:i])
 			b.WriteString("‹")
 			last = i + sz
@@ -134,8 +144,9 @@ func tagWordRune(r rune) bool {
 }
 
 // tagLookalikeAt reports whether rest (the text after an opener) begins with
-// a look-alike of an untrusted-content tag name.
-func tagLookalikeAt(rest string) bool {
+// a look-alike of an untrusted-content (or, when includeInput is set,
+// untrusted-input) tag name.
+func tagLookalikeAt(rest string, includeInput bool) bool {
 	skips := 0
 	// spaced records whitespace between the opener and the first letter of
 	// the tag name; such a form is accepted only in the full tag shape (see
@@ -196,7 +207,8 @@ func tagLookalikeAt(rest string) bool {
 			return false
 		}
 	}
-	if (n == 0 && skips == skipsBefore) || r != 'c' || !word("ontent") {
+	secondWord := (r == 'c' && word("ontent")) || (includeInput && r == 'i' && word("nput"))
+	if (n == 0 && skips == skipsBefore) || !secondWord {
 		return false
 	}
 	// A real tag continues with its nonce ('_' / digits / hex), closes, or

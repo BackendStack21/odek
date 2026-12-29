@@ -1386,7 +1386,7 @@ ends — there is no detach mode in v1.
 | `enabled` | `true` | Master switch; `false` removes the tools from every surface. |
 | `max_jobs` | `8` | Concurrent running jobs per session; further `bg_start` calls fail. |
 | `max_output_bytes` | `1048576` | In-memory output ring per job (oldest bytes drop first). Output is never written to disk. |
-| `max_timeout_seconds` | `0` | Cap for explicit `timeout_seconds` on `bg_start`; `0` = uncapped (session lifetime is the bound). Negative requests are rejected and requests above one year are clamped before the cap applies. |
+| `max_timeout_seconds` | `0` | Cap for `timeout_seconds` on `bg_start` (applies both when `timeout_seconds` is specified and when it is omitted/`0`); `0` = uncapped (session lifetime is the bound). Negative requests are rejected and requests above one year are clamped before the cap applies. |
 | `notify` | `"observe"` | `"observe"` injects a drained completion summary at the agent's next iteration; `"off"` requires polling with `bg_status`. |
 | `on_session_end` | `"kill"` | Job fate at session end. Only `"kill"` is supported; there is no detach. |
 | `wake_on_complete` | `true` | Serve surface: when a job finishes while its session is idle **and** a WebUI connection is attached, start a system-initiated turn so the model reads `bg_output` and reports unprompted. Telegram surface: the same setting wakes idle chats with a system-initiated turn (exits within `wake_coalesce_ms` coalesce into one; busy chats keep the raw exit line). Wake turns are system messages. Forced off by `notify: "off"` (a wake would point at notices that are never delivered); bounded per chat/session by `max_wakes_per_hour`. |
@@ -1394,7 +1394,8 @@ ends — there is no detach mode in v1.
 | `max_wakes_per_hour` | `30` | Per-session ceiling on system-initiated wake turns (spend control). `0` disables waking; values above `240` clamp to `240` regardless of config source. Project configs may only lower an operator-set value. |
 
 A project `odek.json` may only LOWER the numeric caps (same clamp philosophy
-as `limits`); a project value of `0` or a negative number does not count as lower and
+as `limits`, including clamping `max_output_bytes` to the 1 MiB default when
+the operator leaves it unset); a project value of `0` or a negative number does not count as lower and
 keeps the operator's value for `max_jobs`, `max_output_bytes` and
 `max_timeout_seconds`. For `max_wakes_per_hour`, `0` (wakes disabled, the strictest
 setting) is accepted from a project; only negative values keep the operator's value. Headless `odek run` and scheduled runs are single-session

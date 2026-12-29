@@ -1762,6 +1762,11 @@ func (m *MemoryManager) BuildSystemPrompt() string {
 			}
 		}
 	}
+	if !hasInjection && extBlock.Len() > 0 {
+		if err := m.scanContent(context.Background(), extBlock.String()); err != nil {
+			hasInjection = true
+		}
+	}
 
 	var b strings.Builder
 

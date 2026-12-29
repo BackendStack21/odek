@@ -157,9 +157,8 @@ func (em *ExtendedMemory) mergeGroup(ctx context.Context, group []MemoryAtom) bo
 		if a.Pin {
 			merged.Pin = true
 		}
-		if IsTaintedSourceClass(a.SourceClass) {
+		if !IsTaintedSourceClass(merged.SourceClass) && IsTaintedSourceClass(a.SourceClass) {
 			merged.SourceClass = a.SourceClass
-			break
 		}
 	}
 	// The record keeps at most maxLinksPerAtom related ids, like every atom's

@@ -6,7 +6,7 @@ EXPECTED_VERSION=${1:-}
 EXPECTED_BODEK_VERSION=${2:-}
 
 echo "==> source install (latest release tag)"
-docker run --rm golang:1.25-alpine sh -euc '
+docker run --rm golang:1.27-alpine sh -euc '
   apk add --no-cache git >/dev/null
   TAG=$(git ls-remote --tags --sort=-v:refname \
     https://github.com/BackendStack21/odek.git \
@@ -69,7 +69,7 @@ echo "==> current checkout config initialization"
 docker run --rm \
   -v "${ROOT}:/src:ro" \
   -w /src \
-  golang:1.25-alpine sh -euc '
+  golang:1.27-alpine sh -euc '
     go build -ldflags "-X main.version=e2e" -o /tmp/odek ./cmd/odek
     export HOME=/tmp/home
 

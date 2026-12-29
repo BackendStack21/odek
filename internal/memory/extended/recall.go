@@ -30,6 +30,7 @@ type Recall struct {
 	llm       LLMClient
 	predictor *Predictor
 	cfg       Config
+	guardMu   sync.RWMutex
 	guard     guard.Guard
 	guardCfg  guard.Config
 	stats     *recallStats
@@ -65,13 +66,18 @@ func NewRecall(store *AtomStore, index *atomVectorIndex, llm LLMClient, cfg Conf
 
 // SetGuard installs the shared prompt-injection detector.
 func (r *Recall) SetGuard(g guard.Guard, cfg guard.Config) {
+	r.guardMu.Lock()
 	r.guard = g
 	r.guardCfg = cfg
+	r.guardMu.Unlock()
 }
 
 // scanContent runs the guard against a memory-scoped input.
 func (r *Recall) scanContent(ctx context.Context, content string) error {
-	if err := guard.ScanContentWithScope(ctx, content, r.guard, &r.guardCfg, "memory"); err != nil {
+	r.guardMu.RLock()
+	g, cfg := r.guard, r.guardCfg
+	r.guardMu.RUnlock()
+	if err := guard.ScanContentWithScope(ctx, content, g, &cfg, "memory"); err != nil {
 		return fmt.Errorf("extended memory: %v", err)
 	}
 	return nil

@@ -108,20 +108,20 @@ func (c *DangerousConfig) PromptClassForCommand(cmd string) RiskClass {
 // substitutions, compound commands, pipelines and command wrappers.
 func Analyze(cmd string) Analysis {
 	defer beginPathMemo()()
-	result := analyzeReadings(cmd)
+	result := analyzeReadings(cmd, false)
 	if dash, ok := asDash(cmd); ok {
-		result.merge(analyzeReadings(dash))
+		result.merge(analyzeReadings(dash, true))
 	}
 	return result
 }
 
-func analyzeReadings(cmd string) Analysis {
-	work := &analysisWork{}
+func analyzeReadings(cmd string, dash bool) Analysis {
+	work := &analysisWork{dash: dash}
 	result := analyzeWithStateWork(cmd, 0, nil, work)
 	if strings.Contains(cmd, "${") {
 		// A default expansion is resolved as if its variable were unset; the
 		// literal spelling is judged too, so resolving never lowers a verdict.
-		literal := analyzeWithStateWork(cmd, 0, nil, &analysisWork{literalDefaults: true})
+		literal := analyzeWithStateWork(cmd, 0, nil, &analysisWork{literalDefaults: true, dash: dash})
 		result.merge(literal)
 	}
 	if hasPositionalParamRef(cmd) {
@@ -129,13 +129,13 @@ func analyzeReadings(cmd string) Analysis {
 		// primary pass for one-shot lines, but `set --` and function calls
 		// bind them. Judge the preserved form too and merge so neither path
 		// can hide an effect.
-		kept := analyzeWithStateWork(cmd, 0, nil, &analysisWork{keepPositionals: true})
+		kept := analyzeWithStateWork(cmd, 0, nil, &analysisWork{keepPositionals: true, dash: dash})
 		result.merge(kept)
 	}
 	// Without such an echo, the other reading is the same one. Past the token
 	// budget the command is unknown already.
 	if work.echoes && work.tokens <= maxAnalysisTokens {
-		result.merge(analyzeWithStateWork(cmd, 0, nil, &analysisWork{opaqueEcho: true}))
+		result.merge(analyzeWithStateWork(cmd, 0, nil, &analysisWork{opaqueEcho: true, dash: dash}))
 	}
 	return result
 }
@@ -144,6 +144,17 @@ type shellAnalysisState struct {
 	cwd       string
 	vars      map[string]string
 	uncertain bool
+	// sensitiveVars marks variables whose default assignment (${v:=path})
+	// referenced a credential/sensitive file path while vars[v] stays dynamic.
+	sensitiveVars map[string]bool
+	// defaultVals records bounded literal candidate values from ${v:=val}
+	// without putting them in vars, so piecewise credential paths (`$a$b`)
+	// still flag across branches.
+	defaultVals map[string][]string
+	// defaultValsOverflow marks variables whose candidate count exceeded
+	// maxDefaultValsPerVar so unread variables never trigger Unknown while
+	// file-reading operands referencing them fail closed.
+	defaultValsOverflow map[string]bool
 	// written holds the resolved paths earlier stages of the command write;
 	// it is shared with nested payload analyses.
 	written map[string]bool
@@ -194,6 +205,15 @@ type analysisWork struct {
 	// spliced into the argv of their readers so far; see
 	// maxOptionSpliceWords.
 	splice int
+	// defaultOps bounds ${name:-word}/${name:=word} expansions across one
+	// analysis so deeply nested parameter defaults cannot cause quadratic work.
+	defaultOps int
+	// bracedRefScan bounds bytes scanned by parseBracedDefaultRef across one
+	// analysis so unclosed `${a-` before a single `}` cannot trigger quadratic work.
+	bracedRefScan int
+	// defaultOverflow records when defaultOps or defaultVals limits were
+	// exceeded so the analysis fails closed as Unknown rather than dropping later assigns.
+	defaultOverflow bool
 	// literalDefaults keeps ${name:-word}-style expansions unresolved, which
 	// is how the literal spelling is judged alongside the resolved one.
 	literalDefaults bool
@@ -202,6 +222,8 @@ type analysisWork struct {
 	keepPositionals bool
 	// opaqueEcho resolves no echo that does more than print words, see reading.
 	opaqueEcho bool
+	// dash selects POSIX sh/dash parsing for bash-vs-dash differentials.
+	dash bool
 	// echoes is set once opaqueEcho would have made a difference.
 	echoes bool
 }
@@ -273,6 +295,7 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 		if w != nil {
 			as.keepPositionals = as.keepPositionals || w.keepPositionals
 			as.opaqueEcho = as.opaqueEcho || w.opaqueEcho
+			as.dash = as.dash || w.dash
 		}
 	}
 	work := sharedWork
@@ -297,7 +320,7 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 		// The tokenizer splits at a lone CR; a shell keeps it in the word.
 		result.add(Unknown)
 	}
-	tokens, ops, unterminated := tokenizeMarked(main)
+	tokens, ops, quoted, unterminated := tokenizeMarkedFull(main)
 	if pgrepFeedsKill(tokens, subs) {
 		result.add(SystemWrite)
 	}
@@ -329,6 +352,18 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 		for name, value := range inherited.vars {
 			state.vars[name] = value
 		}
+		if len(inherited.sensitiveVars) > 0 {
+			state.sensitiveVars = make(map[string]bool, len(inherited.sensitiveVars))
+			for name, ok := range inherited.sensitiveVars {
+				state.sensitiveVars[name] = ok
+			}
+		}
+		if len(inherited.defaultVals) > 0 {
+			state.defaultVals = cloneDefaultVals(inherited.defaultVals)
+		}
+		if len(inherited.defaultValsOverflow) > 0 {
+			state.defaultValsOverflow = cloneBoolMap(inherited.defaultValsOverflow)
+		}
 		state.aliases = inherited.aliases
 		aliasSkip = inherited.aliasSkip
 		state.options = inherited.options
@@ -345,7 +380,7 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 	state.optScope = state.options.newScope(state.optScope)
 	state.options.noteHomeBindings(tokens)
 	state.unquoted = unquotedVariableRefs(main)
-	prog := parseShell(tokens, ops)
+	prog := parseShellQuoted(tokens, ops, quoted)
 	if prog.bad {
 		// A construct that cannot be paired (unterminated, a stray keyword,
 		// an operator a real one cannot hold) is judged by the commands it
@@ -527,7 +562,7 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 					}
 				}
 				if len(inlineAssigns) > 0 {
-					state.assign(inlineAssigns)
+					state.assign(inlineAssigns, true)
 				}
 				args := redirectFreeArguments(stage[call+1:])
 				runFunction(stage[call], args, pipeCtx{piped: piped, upstream: upstream})
@@ -639,13 +674,14 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 					if ambiguous {
 						state.forget(assignedNames(stage)...)
 					} else {
-						state.assign(stage)
+						state.assign(stage, !afterAnd)
 						if afterAnd {
 							for _, assigned := range assignedNames(stage) {
 								chain.vars[assigned] = true
 							}
 						}
 					}
+					state.propagateSensitiveAssign(stages[i].words, ambiguous || afterAnd)
 				}
 				continue
 			}
@@ -673,12 +709,30 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 					result.add(CodeExecution)
 				}
 			}
-			for _, assigned := range state.rebind(name, inner, len(stages) == 1 && !ambiguous) {
+			for _, assigned := range state.rebind(name, inner, len(stages) == 1 && !ambiguous, !afterAnd) {
 				if afterAnd {
 					chain.vars[assigned] = true
 				}
 			}
-			if secretNameOperand(name, inner[1:]) || stageTouchesCredentialFile(stage, inner, displayVerbs[name]) || indirectSensitiveRef(stage, state.vars) {
+			isDeclBuiltin := name == "declare" || name == "typeset" || name == "local" || name == "export" || name == "readonly"
+			if len(stages) == 1 {
+				if name == "printf" {
+					state.propagatePrintfSensitive(stages[i].words, inner)
+				} else if name == "read" {
+					state.propagateReadSensitive(stages[i].words, inner)
+				} else if isDeclBuiltin {
+					state.propagateSensitiveAssign(stages[i].words, ambiguous || afterAnd)
+				}
+			}
+			sensVarHit := false
+			if !displayVerbs[name] && !isDeclBuiltin {
+				if metadataOnlyVerbs[name] || name == "read" {
+					sensVarHit = stageRefsSensitiveVarRedirect(stages[i].words, state.sensitiveVars) || state.stageTouchesDefaultValCredential(stages[i].words)
+				} else {
+					sensVarHit = stageRefsSensitiveVarOperand(stages[i].words, state.sensitiveVars) || state.stageTouchesDefaultValCredential(stages[i].words)
+				}
+			}
+			if secretNameOperand(name, inner[1:]) || stageTouchesCredentialFile(stage, inner, displayVerbs[name]) || indirectSensitiveRef(stage, state.vars) || sensVarHit {
 				result.add(SystemWrite)
 			}
 			if programOperandUnresolvable(name, inner) {
@@ -1174,7 +1228,7 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 			result.add(Unknown)
 			return
 		}
-		if !charge(body.size + 1) {
+		if !charge(body.size + len(args) + 1) {
 			return
 		}
 		funcRunning[name] = true
@@ -1262,6 +1316,9 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 	if inherited == nil && state.options.javaExemptionVoid() {
 		result.add(CodeExecution)
 	}
+	if work.defaultOverflow {
+		result.add(Unknown)
+	}
 	if len(result.Effects) == 0 {
 		result.add(Safe)
 	}
@@ -1310,6 +1367,8 @@ func environmentRunsCode(prefix []string) bool {
 	return false
 }
 
+const maxExpandedStageBytes = 256 << 10
+
 // expand substitutes the statically known shell variables into tokens. Each
 // token is scanned once for `$` and names are looked up in the variable map,
 // so the cost is linear in the command length regardless of how many
@@ -1324,9 +1383,35 @@ func (s *shellAnalysisState) expand(tokens []string) []string {
 	if ifs, ok := s.vars["IFS"]; ok {
 		separators += ifs
 	}
+	totalBytes := 0
 	for i := range tokens {
 		token := tokens[i]
+		if s.work != nil && len(token) >= 1024 {
+			s.work.tokens += len(token) / 1024
+			if s.work.tokens > maxAnalysisTokens {
+				s.work.defaultOverflow = true
+				out = append(out, dynamicSubstToken)
+				break
+			}
+		}
 		if s.argsKnown && (token == "$@" || token == "$*" || token == "${@}" || token == "${*}") {
+			argsBytes := 0
+			for _, a := range s.args {
+				argsBytes += len(a)
+			}
+			if s.work != nil {
+				s.work.tokens += len(s.args) + argsBytes/1024
+				if s.work.tokens > maxAnalysisTokens || len(out)+len(s.args) > maxAnalysisTokens || totalBytes+argsBytes > maxExpandedStageBytes {
+					s.work.defaultOverflow = true
+					out = append(out, dynamicSubstToken)
+					continue
+				}
+			}
+			if len(out)+len(s.args) > maxAnalysisTokens || totalBytes+argsBytes > maxExpandedStageBytes {
+				out = append(out, dynamicSubstToken)
+				continue
+			}
+			totalBytes += argsBytes
 			out = append(out, s.args...)
 			continue
 		}
@@ -1336,10 +1421,21 @@ func (s *shellAnalysisState) expand(tokens []string) []string {
 		if len(token) > maxStaticWordBytes {
 			token = dynamicSubstToken
 		}
+		if s.work != nil && len(token) >= 1024 {
+			s.work.tokens += len(token) / 1024
+		}
+		if totalBytes+len(token) > maxExpandedStageBytes || (s.work != nil && s.work.tokens > maxAnalysisTokens) {
+			if s.work != nil {
+				s.work.defaultOverflow = true
+			}
+			out = append(out, dynamicSubstToken)
+			break
+		}
 		if token == dynamicSubstToken && isAssignment(tokens[i]) {
 			name, _, _ := strings.Cut(tokens[i], "=")
 			token = name + "=" + dynamicSubstToken
 		}
+		totalBytes += len(token)
 		out = append(out, token)
 	}
 	return out
@@ -1392,21 +1488,19 @@ func (s *shellAnalysisState) expandToken(token string, assignment bool, separato
 
 // variableReference parses `$name` or `${name}` at token[dollar] and returns
 // the variable name and the index just past the reference; an empty name
-// means the `$` does not start a plain variable reference.
+// means the `$` does not start a plain variable reference. Scans identifier
+// bytes before checking for `}` so repeated unclosed `${` never scan quadratically.
 func variableReference(token string, dollar int) (name string, end int) {
 	start := dollar + 1
 	if start < len(token) && token[start] == '{' {
-		closing := strings.IndexByte(token[start:], '}')
-		if closing < 0 {
-			return "", 0
+		j := start + 1
+		for j < len(token) && isShellVarByte(token[j]) {
+			j++
 		}
-		name = token[start+1 : start+closing]
-		for j := 0; j < len(name); j++ {
-			if !isShellVarByte(name[j]) {
-				return "", 0
-			}
+		if j > start+1 && j < len(token) && token[j] == '}' {
+			return token[start+1 : j], j + 1
 		}
-		return name, start + closing + 1
+		return "", 0
 	}
 	end = start
 	for end < len(token) && isShellVarByte(token[end]) {
@@ -1525,7 +1619,7 @@ func (s *shellAnalysisState) forget(names ...string) {
 // value is only known to the shell, so the earlier static value is stale.
 // The declaring builtins (export, declare, typeset, local, readonly) record
 // a literal NAME=value when bind is set, and return the names they bound.
-func (s *shellAnalysisState) rebind(name string, inner []string, bind bool) (names []string) {
+func (s *shellAnalysisState) rebind(name string, inner []string, bind, unconditional bool) (names []string) {
 	// NAME, NAME[sub], NAME=value and NAME+=value all name NAME.
 	operandName := operandVarName
 	switch name {
@@ -1593,6 +1687,11 @@ func (s *shellAnalysisState) rebind(name string, inner []string, bind bool) (nam
 			op := operandName(tok)
 			if !bound.keep[op] {
 				s.forget(op)
+				if name == "unset" && bind && unconditional {
+					delete(s.defaultVals, op)
+					delete(s.defaultValsOverflow, op)
+					delete(s.sensitiveVars, op)
+				}
 			}
 			if lhs, _, ok := strings.Cut(tok, "="); ok && strings.HasSuffix(lhs, "+") && isValidVarName(op) && name != "unset" && name != "let" {
 				appended = append(appended, op)
@@ -1601,6 +1700,11 @@ func (s *shellAnalysisState) rebind(name string, inner []string, bind bool) (nam
 		if bind {
 			for op, value := range bound.values {
 				s.vars[op] = value
+				if unconditional && !strings.Contains(value, dynamicSubstToken) {
+					delete(s.defaultVals, op)
+					delete(s.defaultValsOverflow, op)
+					delete(s.sensitiveVars, op)
+				}
 				names = append(names, op)
 			}
 		}
@@ -1612,6 +1716,11 @@ func (s *shellAnalysisState) rebind(name string, inner []string, bind bool) (nam
 			suffix, literal := bound.appends[op]
 			if old, ok := before[op]; bind && literal && ok && !strings.Contains(old, dynamicSubstToken) {
 				s.vars[op] = old + suffix
+				if unconditional {
+					delete(s.defaultVals, op)
+					delete(s.defaultValsOverflow, op)
+					delete(s.sensitiveVars, op)
+				}
 			} else if _, joined := bound.values[op]; !bind || !joined {
 				s.vars[op] = dynamicSubstToken
 			}
@@ -1718,13 +1827,19 @@ func isValidVarName(name string) bool {
 	return true
 }
 
-func (s *shellAnalysisState) assign(tokens []string) {
+func (s *shellAnalysisState) assign(tokens []string, unconditional bool) {
 	for _, tok := range tokens {
 		if !isAssignment(tok) {
 			continue
 		}
 		name, value, _ := strings.Cut(tok, "=")
-		s.vars[name] = expandEnvVars(value)
+		val := expandEnvVars(value)
+		s.vars[name] = val
+		if unconditional && !strings.Contains(val, dynamicSubstToken) {
+			delete(s.defaultVals, name)
+			delete(s.defaultValsOverflow, name)
+			delete(s.sensitiveVars, name)
+		}
 	}
 }
 
@@ -1914,12 +2029,16 @@ func hasPromptExpansion(cmd string) bool {
 		return false
 	}
 	var lex shellLex
+	budget := 4*len(cmd) + 1024
 	for i := 0; i < len(cmd); {
 		if !lex.single && cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '{' {
 			braceDepth := 1
 			inS, inD := false, false
 			k := i + 2
 			for k < len(cmd) && braceDepth > 0 {
+				if budget--; budget < 0 {
+					return true
+				}
 				ch := cmd[k]
 				if inS {
 					if ch == '\'' {

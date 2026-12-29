@@ -286,7 +286,7 @@ func redactEvent(ev *Event) {
 	}
 	data := make(map[string]any, len(ev.Data))
 	for k, v := range ev.Data {
-		data[k] = redactValue(v)
+		data[redact.RedactSecrets(k)] = redactValue(v)
 	}
 	ev.Data = data
 }
@@ -300,10 +300,22 @@ func redactValue(v any) any {
 	switch t := v.(type) {
 	case string:
 		return redact.RedactSecrets(t)
+	case []string:
+		out := make([]string, len(t))
+		for i, s := range t {
+			out[i] = redact.RedactSecrets(s)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(t))
+		for k, vv := range t {
+			out[redact.RedactSecrets(k)] = redact.RedactSecrets(vv)
+		}
+		return out
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, vv := range t {
-			out[k] = redactValue(vv)
+			out[redact.RedactSecrets(k)] = redactValue(vv)
 		}
 		return out
 	case []any:

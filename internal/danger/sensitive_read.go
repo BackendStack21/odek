@@ -86,7 +86,8 @@ func IsSensitiveReadPath(root, path string) bool {
 	}
 	lower := FoldPathCase(abs)
 	if systemSecretPaths[lower] || strings.HasPrefix(lower, "/etc/sudoers.d/") ||
-		strings.HasPrefix(lower, "/etc/ssh/ssh_host_") {
+		strings.HasPrefix(lower, "/etc/ssh/ssh_host_") ||
+		(strings.HasPrefix(lower, "/proc/") && (strings.HasSuffix(lower, "/environ") || strings.Contains(lower, "/environ/"))) {
 		return true
 	}
 	for _, home := range accountHomes(abs) {

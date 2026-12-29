@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -61,12 +60,14 @@ func tuiCmd(args []string) error {
 		return err
 	}
 	defer t.Close()
-	bell := openBell()
+	bell, closeBell := openBell()
+	defer closeBell()
 	// Nothing that runs from now on may reach the terminal except through
 	// the interface.
 	if err := detachTerminal(); err != nil {
 		return err
 	}
+	origStderr := os.Stderr
 	output := &tuiOutput{}
 	restore, err := captureOutput(output)
 	if err != nil {
@@ -97,16 +98,21 @@ func tuiCmd(args []string) error {
 	ui.Close()
 	clip.wait(200 * time.Millisecond)
 	_ = t.Close()
-	output.passOn(os.NewFile(uintptr(syscall.Stderr), "stderr"))
+	output.passOn(origStderr)
 	b.shutdown(signals)
 	if id := b.info.currentSessionID(); id != "" {
-		fmt.Fprintln(os.Stderr, "Continue with: odek tui --id "+id)
+		fmt.Fprintln(origStderr, "Continue with: odek tui --id "+id)
 	}
 	if errors.Is(err, ktui.ErrTerminated) {
 		err = nil
 	}
-	return errors.Join(b.failure, err)
+	return errors.Join(b.getFailure(), err)
 }
+
+// maxOSC52Bytes caps the text written inline to the terminal via OSC 52 so
+// copying a huge tool result never stalls stdout with a multi-megabyte base64
+// escape sequence; local clipboard helpers still receive the full text.
+const maxOSC52Bytes = 64 << 10
 
 // tuiTerm is the terminal without job control by the kernel, which ends when
 // odek gives up its controlling terminal.
@@ -118,10 +124,14 @@ type tuiTerm struct {
 // Screen returns the text drawn in the current frame.
 func (t tuiTerm) Screen() string { return t.String() }
 
-// Copy writes text via OSC 52 and, on local sessions, also to the system
-// clipboard so terminals that ignore OSC 52 still receive it.
+// Copy writes text via OSC 52 (bounded to maxOSC52Bytes) and, on local
+// sessions, also to the system clipboard so terminals that ignore OSC 52 still
+// receive it.
 func (t tuiTerm) Copy(text string) error {
-	err := t.Term.Copy(text)
+	var err error
+	if len(text) <= maxOSC52Bytes {
+		err = t.Term.Copy(text)
+	}
 	t.clip.write(text)
 	return err
 }
@@ -183,20 +193,20 @@ func captureOutput(w io.Writer) (func(), error) {
 	}, nil
 }
 
-// openBell returns a function that draws attention to the terminal. It has a
-// handle of its own as the terminal cannot be opened again later.
-func openBell() func() {
+// openBell returns a function that draws attention to the terminal and a
+// closer for its /dev/tty handle. It has a handle of its own as the terminal
+// cannot be opened again later.
+func openBell() (ring func(), closeFn func()) {
 	f, err := os.OpenFile("/dev/tty", os.O_WRONLY|syscall.O_NOCTTY, 0)
 	if err != nil {
-		return nil
+		return nil, func() {}
 	}
 	return func() {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			stop := context.AfterFunc(ctx, func() { _ = f.SetWriteDeadline(time.Now()) })
-			defer stop()
-			_, _ = f.WriteString("\a")
-		}()
-	}
+			go func() {
+				_ = f.SetWriteDeadline(time.Now().Add(time.Second))
+				_, _ = f.WriteString("\a")
+			}()
+		}, func() {
+			_ = f.Close()
+		}
 }

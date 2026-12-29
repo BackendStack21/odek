@@ -68,6 +68,9 @@ The janitor only expires the categories above. It never touches:
   approval stores, schedule/session lock files, and everything else under
   `~/.odek/` that is not in the "What is cleaned" table. The runtime logger's
   `.lock` sidecar coordinates writes and rotation; it is not a retention target.
+- **Symlinked storage roots** — if `sessions`, `sessions/audit`, `plans`, or
+  `artifacts` is replaced by a symlink, the janitor refuses to traverse or
+  delete through it.
 
 ## Configuration
 

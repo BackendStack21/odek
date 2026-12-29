@@ -254,12 +254,16 @@ func (p *piguardClient) rpcSocket(ctx context.Context, body []byte) ([]byte, err
 		}
 		return nil, fmt.Errorf("write piguard socket: %w", err)
 	}
-	resp, err := bufio.NewReader(conn).ReadBytes('\n')
+	const maxPIGuardResponseBytes = 1 << 20 // 1 MiB — JSON detection responses are tiny
+	resp, err := bufio.NewReader(io.LimitReader(conn, maxPIGuardResponseBytes+1)).ReadBytes('\n')
 	if err != nil && len(resp) == 0 {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
 		return nil, fmt.Errorf("read piguard socket: %w", err)
+	}
+	if len(resp) > maxPIGuardResponseBytes {
+		return nil, fmt.Errorf("piguard socket response exceeded %d bytes", maxPIGuardResponseBytes)
 	}
 	return bytes.TrimSpace(resp), nil
 }
@@ -277,11 +281,19 @@ func (p *piguardClient) rpcHTTP(ctx context.Context, urlStr string, body []byte)
 		return nil, err
 	}
 	defer resp.Body.Close()
+	const maxPIGuardResponseBytes = 1 << 20 // 1 MiB
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxPIGuardResponseBytes))
 		return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, urlStr)
 	}
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPIGuardResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxPIGuardResponseBytes {
+		return nil, fmt.Errorf("piguard HTTP response exceeded %d bytes", maxPIGuardResponseBytes)
+	}
+	return data, nil
 }
 
 func decodeDetectResponse(body []byte) (detectResponse, error) {

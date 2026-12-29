@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/BackendStack21/odek/internal/danger"
+	"github.com/BackendStack21/odek/internal/redact"
 )
 
 // ── Reply/ledger reconciliation ────────────────────────────────────
@@ -114,7 +115,7 @@ func (e *Engine) recordMutation(name, args, output string) {
 			return
 		}
 		if mutatingShellCommand(p.Command) {
-			e.runMutations = append(e.runMutations, "shell: "+p.Command)
+			e.runMutations = append(e.runMutations, "shell: "+redact.RedactSecrets(p.Command))
 		}
 	case name == "bg_start":
 		// A background job runs the same shell command; a failed spawn
@@ -129,7 +130,7 @@ func (e *Engine) recordMutation(name, args, output string) {
 			return
 		}
 		if mutatingShellCommand(p.Command) {
-			e.runMutations = append(e.runMutations, "bg: "+p.Command)
+			e.runMutations = append(e.runMutations, "bg: "+redact.RedactSecrets(p.Command))
 		}
 	}
 	if len(e.runMutations) > before {

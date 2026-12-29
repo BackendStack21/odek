@@ -11,8 +11,8 @@
 # (the sandbox runs with --network=none by default).
 #
 # Pins:
-#   - Go version follows go.mod ("go 1.25.13") — bump FROM in lockstep.
-#   - golangci-lint matches .github/workflows/test.yml (v2.12.2).
+#   - Go version follows go.mod ("go 1.27.5") — bump FROM in lockstep.
+#   - golangci-lint matches .github/workflows/test.yml (v2.14.0).
 #   - govulncheck tracks @latest, exactly like CI.
 #
 # Toolchain notes:
@@ -21,9 +21,9 @@
 #     bumped past the image's Go instead of silently downloading a toolchain
 #     the --network=none sandbox could never fetch.
 
-FROM golang:1.25.13-alpine
+FROM golang:1.27.5-alpine
 
-ARG GOLANGCI_LINT_VERSION=v2.12.2
+ARG GOLANGCI_LINT_VERSION=v2.14.0
 
 # git: VCS module fetches + repo maintenance from inside the sandbox.
 # build-base: gcc/musl-dev for the race detector's cgo toolchain.

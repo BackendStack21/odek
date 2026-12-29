@@ -8,7 +8,7 @@ One binary. One loop. Zero frameworks. ReAct (Reasoning + Acting) — think, the
 # One-line install (macOS/Linux, checksum-verified prebuilt binary):
 curl -fsSL https://odek.21no.de/install.sh | sh
 
-# Or install from a v2 release tag (requires Go ≥ 1.25.13 — see GETTING_STARTED.md).
+# Or install from a v2 release tag (requires Go ≥ 1.27.5 — see GETTING_STARTED.md).
 # Do not use @latest: Go ignores v2 tags on this module path and would
 # install an older v1 release.
 go install github.com/BackendStack21/odek/cmd/odek@v2.11.2
@@ -20,7 +20,7 @@ odek run "How many lines in go.mod?"    # one task, one answer
 # → 3 lines
 ```
 
-**Build requirements:** Go **1.25.13 or newer**. The `go` directive in `go.mod` pins this floor because earlier 1.25.x toolchains ship reachable standard-library CVEs; CI additionally runs `govulncheck` on every push/PR so new advisories fail the build.
+**Build requirements:** Go **1.27.5 or newer**. The `go` directive in `go.mod` pins this floor because earlier toolchains ship reachable standard-library CVEs; CI additionally runs `govulncheck` on every push/PR so new advisories fail the build.
 
 **New here?** The step-by-step install guide — including the GLM 5.3 Flash (z.ai) setup — lives in [GETTING_STARTED.md](GETTING_STARTED.md).
 

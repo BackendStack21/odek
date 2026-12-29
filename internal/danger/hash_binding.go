@@ -142,6 +142,17 @@ func (t *aliasTable) bindBashCmds(stage, inner []string) bool {
 			if name != "printf" {
 				targets = append(targets, r.args()...)
 			}
+			if name == "read" {
+				// If an empty quoted option argument (`read -p "" BASH_CMDS[cat]`)
+				// was dropped during tokenization, option parsing can mistake
+				// the target variable for the option value; inspect any direct
+				// BASH_CMDS operand conservatively as well.
+				for _, tok := range inner[1:] {
+					if strings.HasPrefix(tok, bashCmdsVar) {
+						targets = append(targets, tok)
+					}
+				}
+			}
 			var defs []string
 			for _, target := range targets {
 				rest, ok := strings.CutPrefix(target, bashCmdsVar)

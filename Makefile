@@ -94,7 +94,7 @@ test-integration: ## Run integration tests (requires DEEPSEEK_API_KEY)
 		echo "  export DEEPSEEK_API_KEY=sk-..."; \
 		exit 1; \
 	}
-	$(GO) test -tags=integration -count=1 -timeout 300s -run Integration ./...
+	$(GO) test -tags=integration -count=1 -timeout 300s -run 'TestModelE2E|Integration' ./...
 
 .PHONY: test-all
 test-all: test test-integration ## Run all tests (unit + integration)
@@ -114,7 +114,7 @@ lint: ## Run golangci-lint (if installed)
 ifdef GOLINT
 	$(GOLINT) run ./...
 else
-	@echo "golangci-lint not installed — run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest"
+	@echo "golangci-lint not installed — run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"
 	@exit 1
 endif
 
@@ -125,7 +125,7 @@ check: fmt vet test ## Format, vet, and unit test (CI fast gate)
 
 .PHONY: docker-test
 docker-test: build ## Run tests inside Docker sandbox (mimics --sandbox)
-	docker run --rm -v "$(PWD):/workspace:ro" -w /workspace golang:1.24-alpine sh -c \
+	docker run --rm -v "$(PWD):/workspace:ro" -w /workspace golang:1.27-alpine sh -c \
 		'go test -short -count=1 ./...'
 
 # ── Clean ──────────────────────────────────────────────────────────────

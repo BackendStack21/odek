@@ -60,7 +60,11 @@ func resumeTaskPreview(messages []session.Message) string {
 	}
 	p := messages[0].Content
 	if len(p) > 80 {
-		p = p[:80] + "…"
+		cut := 80
+		for cut > 0 && p[cut]&0xc0 == 0x80 {
+			cut--
+		}
+		p = p[:cut] + "…"
 	}
 	return p
 }
