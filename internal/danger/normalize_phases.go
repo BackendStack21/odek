@@ -663,11 +663,12 @@ func consumeHeredocs(cmd string) string {
 				if kw, kwLen, kind := matchHeredocKeyword(cmd, i); kwLen > 0 {
 					switch kind {
 					case heredocKwOpen:
-						if kw == "case" {
+						switch kw {
+						case "case":
 							compoundStack = append(compoundStack, "case:hdr")
-						} else if kw == "for" || kw == "select" {
+						case "for", "select":
 							compoundStack = append(compoundStack, "for:hdr")
-						} else {
+						default:
 							compoundStack = append(compoundStack, kw)
 						}
 						out.WriteString(kw)
@@ -882,7 +883,7 @@ func collapseClosedSubsts(s string) string {
 	budget := 8*len(s) + 4096
 	for i := 0; i < len(s); {
 		if !lex.single && s[i] == '$' && i+1 < len(s) && s[i+1] == '(' &&
-			!(i+2 < len(s) && s[i+2] == '(') {
+			(i+2 >= len(s) || s[i+2] != '(') {
 			if end, ok := findMatchingParenWithDash(s, i+2, &budget, false); ok {
 				out.WriteString(dynamicSubstToken)
 				i = end + 1
@@ -1463,7 +1464,7 @@ func isSimpleBracedVarRef(s string, dollar int) (int, bool) {
 		return 0, false
 	}
 	j := dollar + 2
-	if !((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || s[j] == '_') {
+	if (s[j] < 'a' || s[j] > 'z') && (s[j] < 'A' || s[j] > 'Z') && s[j] != '_' {
 		return 0, false
 	}
 	j++

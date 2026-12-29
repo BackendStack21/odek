@@ -105,15 +105,9 @@ const literalMark = "\x00lit:"
 
 func unmark(tok string) string { return strings.TrimPrefix(tok, literalMark) }
 
-// parseShell parses a token stream produced by tokenizeMarked. ops reports
-// which tokens are operators; nil means all of them are.
-func parseShell(tokens []string, ops []bool) shProgram {
-	return parseShellQuoted(tokens, ops, nil)
-}
-
-// parseShellQuoted additionally takes the per-token quoted slice from
-// tokenizeMarkedFull so quoted reserved words (e.g. 'fi', 'if', ']]', 'esac')
-// remain ordinary data words rather than opening or closing shell constructs.
+// parseShellQuoted parses a token stream produced by tokenizeMarkedFull so
+// quoted reserved words (e.g. 'fi', 'if', ']]', 'esac') remain ordinary data
+// words rather than opening or closing shell constructs.
 func parseShellQuoted(tokens []string, ops, quoted []bool) shProgram {
 	p := &shParser{toks: append([]string(nil), tokens...)}
 	for _, tok := range tokens {
@@ -865,12 +859,8 @@ func (n *shNode) collectStages(out *[][]string) {
 	}
 }
 
-// commandStages returns every simple-command stage found in the tokens, with
-// compound structure removed.
-func commandStages(tokens []string, ops []bool) [][]string {
-	return commandStagesQuoted(tokens, ops, nil)
-}
-
+// commandStagesQuoted returns every simple-command stage found in the tokens,
+// with compound structure removed and quoted reserved words preserved as data.
 func commandStagesQuoted(tokens []string, ops, quoted []bool) [][]string {
 	var out [][]string
 	parseShellQuoted(tokens, ops, quoted).list.collectStages(&out)

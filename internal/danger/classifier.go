@@ -3401,7 +3401,7 @@ func expandIFS(cmd string) string {
 						prevStart--
 					}
 					if prevStart < prevEnd &&
-						!(prevStart > 0 && out[prevStart-1] == '$') &&
+						(prevStart == 0 || out[prevStart-1] != '$') &&
 						!oddBackslashesBefore(out, prevStart) &&
 						isShellStructuralKeyword(string(out[prevStart:prevEnd])) {
 						out = append(out, 0, 0)
