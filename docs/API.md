@@ -901,7 +901,7 @@ import "github.com/BackendStack21/odek"
 ```
 module github.com/your-project
 
-go 1.25.0
+go 1.27.5
 
 require github.com/BackendStack21/odek v0.16.1
 ```

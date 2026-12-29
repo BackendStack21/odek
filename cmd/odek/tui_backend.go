@@ -245,9 +245,17 @@ func (b *tuiBackend) run() {
 // quit ends the interface. The reason is printed after it is gone.
 func (b *tuiBackend) quit(err error) {
 	if b.ctx.Err() == nil {
+		b.mu.Lock()
 		b.failure = err
+		b.mu.Unlock()
 	}
 	b.put(tui.Bye{})
+}
+
+func (b *tuiBackend) getFailure() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.failure
 }
 
 func (b *tuiBackend) crash(v any) {

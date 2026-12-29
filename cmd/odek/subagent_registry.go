@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -28,7 +29,32 @@ const (
 	// to 2048 (wire v2): the goal rides every subagent_state frame so
 	// clients (e.g. bodek) can render usable task text, not an ellipsis.
 	maxSubagentRegistryGoalChars = 2048
+	// maxSubagentCostUSD caps a single child-reported USD amount well below
+	// math.MaxInt64/1e6 so float64→int64 micro-dollar conversion cannot overflow.
+	maxSubagentCostUSD = 1e9
 )
+
+func validCostUSD(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 && v <= maxSubagentCostUSD
+}
+
+func addSaturatingInt64(counter *atomic.Int64, delta int64) {
+	if delta <= 0 {
+		return
+	}
+	for {
+		cur := counter.Load()
+		var next int64
+		if cur > math.MaxInt64-delta {
+			next = math.MaxInt64
+		} else {
+			next = cur + delta
+		}
+		if counter.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
 
 // subagentArtifact is the bounded metadata block the registry and the
 // subagent_state terminal frame carry for one artifact produced by a
@@ -63,6 +89,7 @@ type subagentEntry struct {
 	CostUSD          float64            `json:"cost_usd,omitempty"`        // cumulative child-reported spend
 	BudgetCostUSD    float64            `json:"budget_cost_usd,omitempty"` // present only when the child reports a cost cap
 	Artifacts        []subagentArtifact `json:"artifacts,omitempty"`       // terminal metadata from the framed result envelope
+	statsRecorded    bool               // internal monotonic guard: lifetime counters increment at most once per task
 }
 
 var subagentReg = struct {
@@ -78,9 +105,15 @@ var subagentReg = struct {
 func subagentRegistryRecord(e *subagentEntry) {
 	subagentReg.mu.Lock()
 	defer subagentReg.mu.Unlock()
+	subagentRegistryRecordLocked(e)
+}
+
+// subagentRegistryRecordLocked performs the insert/merge under subagentReg.mu
+// and returns the live entry pointer stored in the ring, or nil for empty IDs.
+func subagentRegistryRecordLocked(e *subagentEntry) *subagentEntry {
 	e.TaskID = strings.TrimSpace(e.TaskID)
-	if e.StartedAt.IsZero() {
-		e.StartedAt = time.Now()
+	if e.TaskID == "" {
+		return nil
 	}
 	if prev, ok := subagentReg.byID[e.TaskID]; ok {
 		// Merge: the new record's set fields win, zero/empty fields keep
@@ -90,21 +123,24 @@ func subagentRegistryRecord(e *subagentEntry) {
 		// (profile/max_risk) with the effective values and carrying the
 		// budgets in.
 		mergeEntry(prev, e)
-		return
+		return prev
 	}
 	cp := *e
+	if cp.StartedAt.IsZero() {
+		cp.StartedAt = time.Now()
+	}
 	subagentReg.entries = append(subagentReg.entries, &cp)
 	subagentReg.byID[e.TaskID] = &cp
 	if len(subagentReg.entries) > maxSubagentRegistryEntries {
-		// Prefer evicting the oldest FINISHED entry: ring pressure must not
-		// erase a still-running task's card (its next progress record would
-		// recreate a hollow entry without RunKey, making it invisible to
-		// run-filtered snapshots — the reload-restore path this registry
-		// exists for). Fall back to the oldest entry only when every entry
-		// is live (unreachable in practice: concurrency ≪ ring size).
+		// Prefer evicting the oldest FINISHED entry (excluding the newly
+		// appended entry at the tail): ring pressure must not erase a
+		// still-running task's card (its next progress record would recreate a
+		// hollow entry without RunKey, making it invisible to run-filtered
+		// snapshots — the reload-restore path this registry exists for). Fall
+		// back to the oldest entry only when every earlier entry is live.
 		evictIdx := 0
-		for i, e := range subagentReg.entries {
-			if e.Phase == "finished" {
+		for i := 0; i < len(subagentReg.entries)-1; i++ {
+			if subagentReg.entries[i].Phase == "finished" {
 				evictIdx = i
 				break
 			}
@@ -113,11 +149,38 @@ func subagentRegistryRecord(e *subagentEntry) {
 		subagentReg.entries = append(subagentReg.entries[:evictIdx], subagentReg.entries[evictIdx+1:]...)
 		delete(subagentReg.byID, oldest.TaskID)
 	}
+	return &cp
+}
+
+// subagentPhaseRank orders sub-agent lifecycle phases monotonically so late
+// or child-emitted records cannot regress a running or finished task.
+func subagentPhaseRank(phase string) int {
+	switch phase {
+	case "queued":
+		return 1
+	case "started":
+		return 2
+	case "active":
+		return 3
+	case "finished":
+		return 4
+	default:
+		return 0
+	}
 }
 
 // mergeEntry folds a fresh record into the accumulated entry: every set
 // field on src wins; zero/empty fields keep dst's accumulated value.
+// Once an entry has reached the terminal "finished" phase, late records
+// (such as out-of-order subagent_started/queued) must not overwrite it, and
+// earlier phases (such as "queued") cannot downgrade an already-started entry.
 func mergeEntry(dst, src *subagentEntry) {
+	if dst.Phase == "finished" {
+		return
+	}
+	if src.Phase != "" && subagentPhaseRank(src.Phase) < subagentPhaseRank(dst.Phase) {
+		return
+	}
 	if src.Goal != "" {
 		dst.Goal = src.Goal
 	}
@@ -136,7 +199,7 @@ func mergeEntry(dst, src *subagentEntry) {
 	if src.PID != 0 {
 		dst.PID = src.PID
 	}
-	if !src.StartedAt.IsZero() {
+	if dst.StartedAt.IsZero() && !src.StartedAt.IsZero() {
 		dst.StartedAt = src.StartedAt
 	}
 	if !src.FinishedAt.IsZero() {
@@ -181,17 +244,20 @@ func mergeEntry(dst, src *subagentEntry) {
 }
 
 // subagentRegistryUpdate applies fn to the entry with the given task_id
-// (no-op when absent). New entries are auto-created so a progress line that
-// races its started record still lands; runKey stamps such recreated entries
-// (eviction race / out-of-order arrival) so run-filtered snapshots keep
-// seeing the task.
+// atomically under subagentReg.mu so concurrent ring eviction cannot drop the
+// entry between record and update.
 func subagentRegistryUpdate(taskID, runKey string, fn func(*subagentEntry)) {
-	subagentRegistryRecord(&subagentEntry{TaskID: taskID, RunKey: runKey})
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return
+	}
 	subagentReg.mu.Lock()
 	defer subagentReg.mu.Unlock()
-	if e, ok := subagentReg.byID[taskID]; ok {
-		fn(e)
+	e := subagentRegistryRecordLocked(&subagentEntry{TaskID: taskID, RunKey: runKey})
+	if e == nil {
+		return
 	}
+	fn(e)
 }
 
 // subagentRegistrySnapshot returns a copy of the entries, optionally
@@ -252,8 +318,16 @@ func newSubagentTelemetryRelayOwned(send func(v any) error, runKey string, owner
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			return
 		}
-		if rec.TaskID != "" {
-			taskID = rec.TaskID
+		taskID = strings.TrimSpace(taskID)
+		recTaskID := strings.TrimSpace(rec.TaskID)
+		if taskID != "" {
+			// Never let an untrusted child stream hijack another task's
+			// registry slot or evict live entries by forging rec.TaskID.
+			if recTaskID != "" && recTaskID != taskID {
+				return
+			}
+		} else if recTaskID != "" {
+			taskID = recTaskID
 		}
 		if taskID == "" {
 			return // no correlation id — nothing to track
@@ -278,7 +352,7 @@ func newSubagentTelemetryRelayOwned(send func(v any) error, runKey string, owner
 				StartedAt:    time.Now(),
 			})
 		case "subagent_started":
-			subagentRegistryRecord(&subagentEntry{
+			started := &subagentEntry{
 				TaskID:           taskID,
 				RunKey:           runKey,
 				OwnerSession:     ownerID,
@@ -291,12 +365,20 @@ func newSubagentTelemetryRelayOwned(send func(v any) error, runKey string, owner
 				MaxRisk:          rec.MaxRisk,
 				BudgetSeconds:    rec.BudgetSeconds,
 				BudgetIterations: rec.BudgetIterations,
-				CostUSD:          rec.CostUSD,
-				BudgetCostUSD:    rec.BudgetCostUSD,
-			})
+			}
+			if validCostUSD(rec.CostUSD) {
+				started.CostUSD = rec.CostUSD
+			}
+			if validCostUSD(rec.BudgetCostUSD) {
+				started.BudgetCostUSD = rec.BudgetCostUSD
+			}
+			subagentRegistryRecord(started)
 		case "subagent_progress":
 			subagentRegistryUpdate(taskID, runKey, func(e *subagentEntry) {
 				stampOwner(e, ownerID)
+				if e.Phase == "finished" {
+					return
+				}
 				e.Phase = "active"
 				e.Step = rec.Step
 				e.LastTool = rec.Tool
@@ -314,25 +396,33 @@ func newSubagentTelemetryRelayOwned(send func(v any) error, runKey string, owner
 				if rec.BudgetIterations > 0 {
 					e.BudgetIterations = rec.BudgetIterations
 				}
-				if rec.CostUSD > 0 {
+				if validCostUSD(rec.CostUSD) {
 					e.CostUSD = rec.CostUSD
 				}
-				if rec.BudgetCostUSD > 0 {
+				if validCostUSD(rec.BudgetCostUSD) {
 					e.BudgetCostUSD = rec.BudgetCostUSD
 				}
 			})
 		case "subagent_finished":
+			alreadyFinished := false
 			subagentRegistryUpdate(taskID, runKey, func(e *subagentEntry) {
 				stampOwner(e, ownerID)
+				if e.statsRecorded || e.Phase == "finished" {
+					alreadyFinished = true
+					return
+				}
+				e.statsRecorded = true
 				e.Phase = "finished"
 				e.Status = rec.Status
 				e.Iterations = rec.Iterations
 				e.DurationSeconds = rec.DurationS
-				e.TokensUsed = rec.TokensUsed
-				if rec.CostUSD > 0 {
+				if rec.TokensUsed > 0 {
+					e.TokensUsed = rec.TokensUsed
+				}
+				if validCostUSD(rec.CostUSD) {
 					e.CostUSD = rec.CostUSD
 				}
-				if rec.BudgetCostUSD > 0 {
+				if validCostUSD(rec.BudgetCostUSD) {
 					e.BudgetCostUSD = rec.BudgetCostUSD
 				}
 				if len(rec.Artifacts) > 0 {
@@ -340,33 +430,46 @@ func newSubagentTelemetryRelayOwned(send func(v any) error, runKey string, owner
 				}
 				e.FinishedAt = time.Now()
 			})
-			if rec.Status == "success" || rec.Status == "partial" {
-				subagentStats.completed.Add(1)
-			} else {
-				subagentStats.failed.Add(1)
-			}
-			subagentStats.tokens.Add(int64(rec.TokensUsed))
-			if rec.CostUSD > 0 {
-				subagentStats.costMicros.Add(int64(rec.CostUSD * 1e6))
+			if !alreadyFinished {
+				if rec.Status == "success" || rec.Status == "partial" {
+					subagentStats.completed.Add(1)
+				} else {
+					subagentStats.failed.Add(1)
+				}
+				if rec.TokensUsed > 0 {
+					addSaturatingInt64(&subagentStats.tokens, int64(rec.TokensUsed))
+				}
+				if validCostUSD(rec.CostUSD) {
+					addSaturatingInt64(&subagentStats.costMicros, int64(rec.CostUSD*1e6))
+				}
 			}
 		case "subagent_result":
 			// Parent-synthesized refinement: cost + artifact metadata
 			// extracted from the framed result envelope (the envelope
-			// itself never reaches this relay). Merge-only — phase,
-			// status, and lifetime counters stay owned by the
-			// subagent_finished / done-relay paths.
+			// itself never reaches this relay). Merge-only — once a task
+			// has reached the terminal "finished" phase, ignore late
+			// subagent_result records so untrusted streams cannot tamper
+			// with cost or artifact fields.
+			ignored := false
 			subagentRegistryUpdate(taskID, runKey, func(e *subagentEntry) {
 				stampOwner(e, ownerID)
-				if rec.CostUSD > 0 {
+				if e.Phase == "finished" {
+					ignored = true
+					return
+				}
+				if validCostUSD(rec.CostUSD) {
 					e.CostUSD = rec.CostUSD
 				}
-				if rec.BudgetCostUSD > 0 {
+				if validCostUSD(rec.BudgetCostUSD) {
 					e.BudgetCostUSD = rec.BudgetCostUSD
 				}
 				if len(rec.Artifacts) > 0 {
 					e.Artifacts = rec.Artifacts
 				}
 			})
+			if ignored {
+				return
+			}
 		default:
 			return // tool_call/tool_result/unknown — log-only
 		}
@@ -469,6 +572,7 @@ var subagentCtl struct {
 // taskID. The returned unregister removes the entry unconditionally —
 // task ids are random per-task UUIDs, so no generation guard is needed.
 func registerSubagentCancel(taskID string, cancel context.CancelFunc) (unregister func()) {
+	taskID = strings.TrimSpace(taskID)
 	if taskID == "" || cancel == nil {
 		return func() {}
 	}
@@ -489,6 +593,7 @@ func registerSubagentCancel(taskID string, cancel context.CancelFunc) (unregiste
 // cancelSubagentTask cancels the running sub-agent for taskID, if any.
 // Returns true when a live task was found and its cancel func invoked.
 func cancelSubagentTask(taskID string) bool {
+	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return false
 	}
@@ -518,36 +623,34 @@ func newSubagentDoneRelay(send func(v any) error, runKey string) func(taskIdx in
 // (see newSubagentTelemetryRelayOwned).
 func newSubagentDoneRelayOwned(send func(v any) error, runKey string, owner func() string) func(taskIdx int, taskID, status string) {
 	return func(taskIdx int, taskID, status string) {
+		taskID = strings.TrimSpace(taskID)
 		if taskID == "" {
 			return
 		}
-		// Update (auto-creates) rather than Record: Record's re-record
-		// path restores accumulated state, which would clobber the
-		// terminal transition on an existing entry.
 		// First terminal report wins: this relay exists for children that
-		// died without reporting (or whose framed result never parsed). When
-		// the child itself already reported a terminal status via its
-		// telemetry stream, overwriting it flipped a reported success to
-		// "failed" on the card AND double-counted the task in the lifetime
-		// counters.
-		alreadyTerminal := false
+		// died without reporting (or whose framed result never parsed). Once
+		// an entry has reached any terminal finished state (success, partial,
+		// failed, error, or cancelled), subsequent calls must not overwrite
+		// its status or double-count lifetime stats.
+		alreadyRecorded := false
 		ownerID := ""
 		if owner != nil {
 			ownerID = owner()
 		}
 		subagentRegistryUpdate(taskID, runKey, func(e *subagentEntry) {
 			stampOwner(e, ownerID)
-			if e.Phase == "finished" && (e.Status == "success" || e.Status == "partial") {
-				alreadyTerminal = true
+			if e.Phase == "finished" || e.statsRecorded {
+				alreadyRecorded = true
 				return
 			}
+			e.statsRecorded = true
 			e.Phase = "finished"
 			e.Status = status
 			e.FinishedAt = time.Now()
 		})
 		// A user-initiated cancel is neither success nor failure for the
 		// lifetime counters; every other no-result outcome is a failure.
-		if !alreadyTerminal && status != "cancelled" {
+		if !alreadyRecorded && status != "cancelled" {
 			subagentStats.failed.Add(1)
 		}
 		// Fan the terminal state out to the UI.
@@ -677,7 +780,8 @@ func subagentRunKeysForSession(sessionID string) map[string]bool {
 // subagentTaskOwnedBySession reports whether taskID was spawned by sessionID.
 // Unknown tasks are not owned by anyone.
 func subagentTaskOwnedBySession(taskID, sessionID string) bool {
-	if sessionID == "" {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || sessionID == "" {
 		return false
 	}
 	subagentReg.mu.Lock()

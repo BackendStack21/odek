@@ -43,18 +43,14 @@ func hostToContainerPath(hostPath string) (string, error) {
 	}
 	absHost = filepath.Clean(absHost)
 
-	// Resolve symlinks in the host path. If the path does not exist yet,
-	// resolve its directory and keep the final component.
-	evalHost := absHost
-	if ev, err := filepath.EvalSymlinks(absHost); err == nil {
-		evalHost = filepath.Clean(ev)
-	} else {
-		dir := filepath.Dir(absHost)
-		base := filepath.Base(absHost)
-		if evDir, err := filepath.EvalSymlinks(dir); err == nil {
-			evalHost = filepath.Join(evDir, base)
-		}
+	// Resolve symlinks in the host path and reject any dangling symlink along
+	// the path so a workspace symlink pointing to a container-only path (e.g.
+	// /etc/apk) cannot escape /workspace via docker cp.
+	evalHost, err := resolvePathNoDanglingSymlink(absHost)
+	if err != nil {
+		return "", fmt.Errorf("path %q: %w", hostPath, err)
 	}
+	evalHost = filepath.Clean(evalHost)
 
 	if evalHost != evalCwd && !strings.HasPrefix(evalHost, evalCwd+string(filepath.Separator)) {
 		return "", fmt.Errorf("path %q is outside working directory %q", hostPath, evalCwd)

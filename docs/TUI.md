@@ -96,7 +96,7 @@ Themes: `terminal` (the colours of the terminal, default), `dark`, `light`, `mon
 
 A file may have 5 MiB, a prompt 10 MiB in total. Larger images are made smaller. Files that usually hold credentials are refused, and so are symbolic links. The content reaches the model as untrusted, like any other file.
 
-Locally, copying writes to both the system clipboard (`pbcopy` on macOS; `wl-copy`, `xclip`, or `xsel` on Linux) and the terminal (OSC 52). Over SSH, `/copy`, `y`, and mouse selection use the terminal (OSC 52) and reach yours, if the terminal allows it.
+Locally, copying writes to both the system clipboard (`pbcopy` on macOS; `wl-copy`, `xclip`, or `xsel` on Linux) and the terminal (OSC 52, capped at 64 KiB so copying huge outputs never stalls stdout; local clipboard helpers still receive the full text). Over SSH, `/copy`, `y`, and mouse selection use the terminal (OSC 52) and reach yours, if the terminal allows it.
 
 ## Approvals
 

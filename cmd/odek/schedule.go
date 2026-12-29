@@ -522,8 +522,14 @@ func (r telegramRunner) Run(ctx context.Context, job schedule.Job) (string, int6
 	var taint scheduledRunTaint
 	result, tokens, err := telegramScheduledHeadlessRun(withScheduledRunTaint(ctx, &taint), r.resolved, r.system, job.Task, r.mcpTools)
 	// The delivery that follows writes this result into the chat's
-	// conversation; it must inherit what the run ingested.
-	rememberScheduledRunTaint(job.ID, taint.get())
+	// conversation; it must inherit what the run ingested. Only store for
+	// successful Telegram deliveries (and clear any stale entry otherwise) so
+	// non-Telegram or failed runs do not leak taint state in the global map.
+	if err == nil && job.Deliver.Kind == schedule.DeliverTelegram && result != "" {
+		rememberScheduledRunTaint(job.ID, taint.get())
+	} else {
+		scheduledRunTaints.Delete(job.ID)
+	}
 	// Bill whatever the run consumed, also when it failed: the tokens were
 	// spent at the provider either way.
 	if budgeted && tokens > 0 {
@@ -550,6 +556,7 @@ type telegramDeliverer struct {
 }
 
 func (d telegramDeliverer) Deliver(ctx context.Context, job schedule.Job, result string) error {
+	defer scheduledRunTaints.Delete(job.ID)
 	if job.Deliver.Kind != schedule.DeliverTelegram {
 		return d.fallback.Deliver(ctx, job, result)
 	}
@@ -1016,6 +1023,7 @@ func runTaskHeadless(ctx context.Context, resolved config.ResolvedConfig, system
 		MemoryDir:       expandHome("~/.odek/memory"),
 		MemoryConfig:    resolved.Memory,
 		DangerousConfig: &dangerCfg,
+		Limits:          resolved.Limits,
 	}
 	applyResolvedProvider(&schedCfg, resolved)
 	schedCfg.RuntimeLogSurface = "schedule"

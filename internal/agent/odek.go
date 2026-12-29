@@ -718,8 +718,8 @@ func New(cfg Config) (_ *Agent, setupErr error) {
 	if cfg.MemoryConfig.Extended != nil {
 		memoryLLM = extended.ResolveLLM(*cfg.MemoryConfig.Extended, client, cfg.Thinking)
 	}
-	memoryManager.InitExtended(memoryLLM, memoryDir)
 	memoryManager.SetGuard(cfg.Guard, cfg.GuardConfig)
+	memoryManager.InitExtended(memoryLLM, memoryDir)
 	if cfg.Subagent {
 		memoryManager.SetUserMessageExtraction(false)
 	}

@@ -59,8 +59,8 @@ func scanDirCached(dir string, fc fileCache, prevSkills skillCache) []Skill {
 			delete(fc, skillPath)
 			continue
 		}
-		// Refuse symlink SKILL.md files.
-		if info.Mode()&os.ModeSymlink != 0 {
+		// Refuse symlinks, FIFOs, devices, and directories.
+		if !info.Mode().IsRegular() {
 			continue
 		}
 
@@ -73,25 +73,26 @@ func scanDirCached(dir string, fc fileCache, prevSkills skillCache) []Skill {
 		// the cache actually skips.
 		if known && currentMod.Equal(prevMod) {
 			if cached, ok := prevSkills[skillPath]; ok {
-				if data, err := os.ReadFile(skillPath); err == nil && contentHashMatches(cached, data) {
+				if data, err := readSkillFileRegular(skillPath); err == nil && contentHashMatches(cached, data) {
 					skills = append(skills, cached.Skill)
 					continue
 				}
 			}
 		}
 
-		// Parse and cache
-		s := parseSkillFile(skillPath)
+		// Parse and cache from a single bounded regular-file read so the
+		// cached hash always matches the exact bytes that were parsed.
+		data, err := readSkillFileRegular(skillPath)
+		if err != nil {
+			delete(fc, skillPath)
+			continue
+		}
+		s := parseSkillContent(string(data), skillPath)
 		if s == nil {
 			delete(fc, skillPath)
 			continue
 		}
 		s.Source = SkillSource{Dir: dir, Path: skillPath}
-		data, err := os.ReadFile(skillPath)
-		if err != nil {
-			delete(fc, skillPath)
-			continue
-		}
 		fc[skillPath] = currentMod
 		prevSkills[skillPath] = cachedSkill{MTime: currentMod, SHA256: sha256Hex(data), Skill: *s}
 		skills = append(skills, *s)

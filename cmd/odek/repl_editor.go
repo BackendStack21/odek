@@ -482,12 +482,9 @@ func (e *replEditor) tabComplete() {
 
 func (e *replEditor) handleEnter() (bool, error) {
 	if e.bracketed {
-		// In paste mode — insert newline
-		e.line = append(e.line, '\n')
-		e.pos = len(e.line)
-		// Print the newline so the terminal shows it
-		fmt.Fprintln(os.Stderr)
-		e.drawLine()
+		// In paste mode — insert newline at the current cursor position
+		// rather than appending to the end, and defer drawing to endPaste.
+		e.insertRune('\n')
 		return false, nil
 	}
 	return true, nil
@@ -546,12 +543,12 @@ func (e *replEditor) clearScreen() {
 // ── Fallback ────────────────────────────────────────────────────────────
 
 func (e *replEditor) fallbackRead() (string, error) {
-	scanner := bufio.NewScanner(os.Stdin)
-	fmt.Fprint(os.Stderr, e.prompt)
-	if !scanner.Scan() {
-		return "", fmt.Errorf("EOF")
+	fmt.Fprint(e.writer(), e.prompt)
+	raw, err := e.input().ReadString('\n')
+	if err != nil && len(raw) == 0 {
+		return "", err
 	}
-	line := strings.TrimSpace(scanner.Text())
+	line := strings.TrimSpace(raw)
 	if line != "" {
 		e.history.Add(line)
 	}

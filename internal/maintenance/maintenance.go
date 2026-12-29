@@ -214,6 +214,9 @@ func artifactsSweepPlan(home string, maxAge time.Duration) ([]artifactsSweepEntr
 		return nil, nil // 0 = keep forever
 	}
 	dir := filepath.Join(home, "artifacts")
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("maintenance: read artifacts dir: refusing symlink %s", dir)
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -428,7 +431,18 @@ func daysAgo(days int) time.Time {
 // sweepSessions deletes sessions older than maxAgeDays via the session
 // store's own Cleanup, which also scrubs index.json and the vector index.
 func sweepSessions(home string, maxAgeDays int) (int, error) {
-	store, err := session.NewStoreWithDir(filepath.Join(home, "sessions"))
+	sessionsDir := filepath.Join(home, "sessions")
+	info, err := os.Lstat(sessionsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("maintenance: stat sessions dir: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return 0, fmt.Errorf("maintenance: sweep sessions: refusing symlink %s", sessionsDir)
+	}
+	store, err := session.NewStoreWithDir(sessionsDir)
 	if err != nil {
 		return 0, err
 	}
@@ -447,7 +461,14 @@ func isAuditRecordName(name string) bool {
 // modtime is before cutoff — the single selection shared by sweepAudit and
 // the dry-run preview (AuditSweepCandidates). Contents are never parsed.
 func auditSweepPlan(home string, cutoff time.Time) ([]string, error) {
-	dir := filepath.Join(home, "sessions", "audit")
+	sessionsDir := filepath.Join(home, "sessions")
+	if info, err := os.Lstat(sessionsDir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("maintenance: read audit dir: refusing symlink %s", sessionsDir)
+	}
+	dir := filepath.Join(sessionsDir, "audit")
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("maintenance: read audit dir: refusing symlink %s", dir)
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -502,11 +523,15 @@ func sweepAudit(home string, maxAgeDays int) (int, error) {
 // maxAgeDays and removes chat directories left empty afterwards.
 func sweepPlans(home string, maxAgeDays int) (int, error) {
 	root := filepath.Join(home, "plans")
-	if _, err := os.Stat(root); err != nil {
+	if info, err := os.Lstat(root); err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
 		}
 		return 0, fmt.Errorf("maintenance: stat plans dir: %w", err)
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		return 0, fmt.Errorf("maintenance: stat plans dir: refusing symlink %s", root)
+	} else if !info.IsDir() {
+		return 0, nil
 	}
 	cutoff := daysAgo(maxAgeDays)
 	var removed int

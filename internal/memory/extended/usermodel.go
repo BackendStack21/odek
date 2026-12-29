@@ -68,23 +68,35 @@ type PendingReview struct {
 
 // UserModel infers and persists a user-state model from trusted atoms.
 type UserModel struct {
-	mu           sync.RWMutex
-	dir          string
-	store        *UserStateStore
-	state        UserState
-	llm          LLMClient
-	cfg          Config
-	guard        guard.Guard
-	guardCfg     guard.Config
-	recent       []MemoryAtom
-	recentMu     sync.Mutex
-	focusChanged bool
-	loaded       bool
-	atomExists   func(string) bool
+	mu             sync.RWMutex
+	dir            string
+	store          *UserStateStore
+	state          UserState
+	stateSeq       uint64 // monotonic in-memory state revision
+	diskSeq        uint64 // monotonic disk-commit revision (bumped under flock -> u.mu)
+	stateDiskSeq   uint64 // diskSeq currently reflected in u.state
+	diskHighWater  uint64 // highest diskSeq that reached publication (blocks older commits even on failure)
+	statePublished bool   // true once any disk-backed state has been published into u.state
+	guardSeq       uint64 // monotonic guard installation revision
+	stateGuardSeq  uint64 // guardSeq under which all of u.state was last scanned
+	llm            LLMClient
+	cfg            Config
+	guard          guard.Guard
+	guardCfg       guard.Config
+	recent         []MemoryAtom
+	recentMu       sync.Mutex
+	focusChanged   bool
+	loaded         bool
+	atomExists     func(string) bool
 	// noSweep makes Load read-only: the hygiene sweep neither runs nor
 	// persists, so a report-only open changes nothing on disk or in memory.
 	noSweep bool
 }
+
+const (
+	userModelScanTimeout = 10 * time.Second
+	maxGuardRescanLoops  = 8
+)
 
 // SetAtomChecker installs a predicate reporting whether a memory atom id
 // still exists in the atom store. When installed, Load runs a hygiene sweep
@@ -120,18 +132,133 @@ func (u *UserModel) Enabled() bool {
 	return u != nil && u.cfg.InferUserState != nil && *u.cfg.InferUserState
 }
 
-// SetGuard installs the shared prompt-injection detector.
-func (u *UserModel) SetGuard(g guard.Guard, cfg guard.Config) {
-	u.guard = g
-	u.guardCfg = cfg
+// guardSnapshot returns a concurrency-safe copy of the installed guard, its
+// configuration, and the monotonic guardSeq. Must only be called when u.mu is
+// NOT held.
+func (u *UserModel) guardSnapshot() (guard.Guard, guard.Config, uint64) {
+	u.mu.RLock()
+	g, cfg, seq := u.guard, u.guardCfg, u.guardSeq
+	u.mu.RUnlock()
+	return g, cfg, seq
 }
 
-// scanContent runs the guard against a memory-scoped input.
-func (u *UserModel) scanContent(ctx context.Context, content string) error {
-	if err := guard.ScanContentWithScope(ctx, content, u.guard, &u.guardCfg, "memory"); err != nil {
+// scanContentWith runs the provided guard snapshot against a memory-scoped input.
+func scanContentWith(ctx context.Context, content string, g guard.Guard, cfg guard.Config) error {
+	if err := guard.ScanContentWithScope(ctx, content, g, &cfg, "memory"); err != nil {
 		return fmt.Errorf("extended memory: %v", err)
 	}
 	return nil
+}
+
+// publishDiskState scans raw under the current guard (with a fresh bounded
+// context, outside u.mu and any file lock) and commits it to u.state only if
+// no newer disk commit has superseded myDiskSeq and no newer SetGuard has
+// invalidated the guard snapshot used for scanning.
+func (u *UserModel) publishDiskState(raw UserState, myDiskSeq uint64, fromLoad bool) error {
+	cur := raw
+	for range maxGuardRescanLoops {
+		g, cfg, gSeq := u.guardSnapshot()
+		scanCtx, cancel := context.WithTimeout(context.Background(), userModelScanTimeout)
+		cleaned := scanUserState(cloneUserState(cur), func(v string) bool {
+			return scanContentWith(scanCtx, v, g, cfg) == nil
+		})
+		cancel()
+
+		u.mu.Lock()
+		// Reject stale publication:
+		//   - a Load snapshot older than any subsequent disk commit is stale;
+		//   - a non-Load writer cannot overwrite an already-published state at
+		//     the same or newer diskSeq (e.g. a Load that observed an external
+		//     process's write after commit k);
+		//   - no commit older than diskHighWater may ever publish.
+		stale := myDiskSeq < u.diskHighWater ||
+			(fromLoad && myDiskSeq < u.diskSeq) ||
+			(!fromLoad && u.statePublished && myDiskSeq <= u.stateDiskSeq)
+		if stale {
+			if fromLoad {
+				u.loaded = true
+			}
+			u.mu.Unlock()
+			return nil
+		}
+		if u.guardSeq != gSeq {
+			// A newer guard was installed while we were scanning; re-scan the
+			// already-filtered state under the newer guard before committing.
+			u.mu.Unlock()
+			cur = cleaned
+			continue
+		}
+		u.state = cleaned
+		u.stateSeq++
+		u.stateDiskSeq = myDiskSeq
+		if myDiskSeq > u.diskHighWater {
+			u.diskHighWater = myDiskSeq
+		}
+		u.statePublished = true
+		u.stateGuardSeq = gSeq
+		if fromLoad {
+			u.loaded = true
+		}
+		u.mu.Unlock()
+		return nil
+	}
+	u.mu.Lock()
+	if !fromLoad && myDiskSeq > u.diskHighWater {
+		// Prevent older in-flight commits from publishing over this commit.
+		u.diskHighWater = myDiskSeq
+	}
+	u.mu.Unlock()
+	return fmt.Errorf("user model: could not publish state due to concurrent guard updates")
+}
+
+// SetGuard installs the shared prompt-injection detector and rescans any
+// already-loaded user state so fields that only a sidecar guard rejects cannot
+// survive into the system prompt. Scanning runs on a deep clone without holding
+// u.mu; if a concurrent writer already scanned and published u.state under
+// myGuardSeq (stateGuardSeq >= myGuardSeq) or a newer SetGuard superseded this
+// call, SetGuard exits promptly.
+func (u *UserModel) SetGuard(g guard.Guard, cfg guard.Config) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	u.guard = g
+	u.guardCfg = cfg
+	u.guardSeq++
+	myGuardSeq := u.guardSeq
+	for range maxGuardRescanLoops {
+		if u.guardSeq != myGuardSeq || u.stateGuardSeq >= myGuardSeq {
+			break
+		}
+		seq := u.stateSeq
+		snap := cloneUserState(u.state)
+		u.mu.Unlock()
+
+		scanCtx, cancel := context.WithTimeout(context.Background(), userModelScanTimeout)
+		cleaned := scanUserState(snap, func(v string) bool {
+			return scanContentWith(scanCtx, v, g, cfg) == nil
+		})
+		cancel()
+
+		u.mu.Lock()
+		if u.guardSeq != myGuardSeq || u.stateGuardSeq >= myGuardSeq {
+			break
+		}
+		if u.stateSeq == seq {
+			u.state = cleaned
+			u.stateSeq++
+			u.stateGuardSeq = myGuardSeq
+			break
+		}
+	}
+	u.mu.Unlock()
+}
+
+// scanContent runs the guard against a memory-scoped input.
+// Must not be called while u.mu is held.
+func (u *UserModel) scanContent(ctx context.Context, content string) error {
+	g, cfg, _ := u.guardSnapshot()
+	return scanContentWith(ctx, content, g, cfg)
 }
 
 // Load reads the persisted user model, if any. Missing files are not errors.
@@ -144,59 +271,75 @@ func (u *UserModel) Load() error {
 	if u == nil || u.store == nil {
 		return nil
 	}
+	u.mu.RLock()
+	loadDiskSeq := u.diskSeq
+	atomExists := u.atomExists
+	u.mu.RUnlock()
+
 	state, err := u.store.Load()
 	if err != nil {
 		return err
 	}
-	state = scanUserState(state, func(v string) bool { return u.scanContent(context.Background(), v) == nil })
 
 	var swept pendingSweep
+	fromLoad := true
 	if !u.noSweep {
-		swept = sweepPendingReview(&state, u.atomExists)
+		swept = sweepPendingReview(&state, atomExists)
 		if swept.dropped > 0 || swept.consolidated > 0 {
 			// Persist under the cross-process lock from a fresh read so a
 			// concurrent writer's pending-review change is not overwritten
 			// by this snapshot.
 			var perr error
-			state, swept, perr = u.persistSweep()
+			state, swept, loadDiskSeq, perr = u.persistSweep(atomExists)
 			if perr != nil {
 				return perr
 			}
+			fromLoad = false
 		}
 	}
-	u.mu.Lock()
 	for _, id := range swept.droppedIDs {
 		log.Printf("extended memory: hygiene sweep dropped stale pending review %s (referenced atom missing)", id)
 	}
 	if swept.consolidated > 0 {
 		log.Printf("extended memory: hygiene sweep consolidated %d duplicate pending review(s)", swept.consolidated)
 	}
-	u.state = state
-	u.loaded = true
-	u.mu.Unlock()
+	if err := u.publishDiskState(state, loadDiskSeq, fromLoad); err != nil {
+		return err
+	}
+	if !fromLoad {
+		u.mu.Lock()
+		u.loaded = true
+		u.mu.Unlock()
+	}
 	return nil
 }
 
 // persistSweep re-reads the user model under the cross-process lock,
 // re-applies the hygiene sweep to that fresh state and saves it.
-func (u *UserModel) persistSweep() (UserState, pendingSweep, error) {
+func (u *UserModel) persistSweep(atomExists func(string) bool) (UserState, pendingSweep, uint64, error) {
 	unlock, err := u.store.WithLock()
 	if err != nil {
-		return UserState{}, pendingSweep{}, fmt.Errorf("user model: hygiene sweep lock: %w", err)
+		return UserState{}, pendingSweep{}, 0, fmt.Errorf("user model: hygiene sweep lock: %w", err)
 	}
 	defer unlock()
 	state, err := u.store.Load()
 	if err != nil {
-		return UserState{}, pendingSweep{}, err
+		return UserState{}, pendingSweep{}, 0, err
 	}
-	state = scanUserState(state, func(v string) bool { return u.scanContent(context.Background(), v) == nil })
-	swept := sweepPendingReview(&state, u.atomExists)
+	swept := sweepPendingReview(&state, atomExists)
 	if swept.dropped > 0 || swept.consolidated > 0 {
 		if err := u.store.Save(state); err != nil {
-			return UserState{}, pendingSweep{}, fmt.Errorf("user model: hygiene sweep persist: %w", err)
+			return UserState{}, pendingSweep{}, 0, fmt.Errorf("user model: hygiene sweep persist: %w", err)
 		}
 	}
-	return state, swept, nil
+	// Always advance diskSeq while holding flock (lock order: flock -> u.mu),
+	// even when no sweep change was needed, because this locked read is
+	// strictly ordered after all earlier flock writers.
+	u.mu.Lock()
+	u.diskSeq++
+	seq := u.diskSeq
+	u.mu.Unlock()
+	return state, swept, seq, nil
 }
 
 // pendingSweep records what the load-time hygiene sweep changed.
@@ -383,7 +526,7 @@ func (u *UserModel) Infer(ctx context.Context) error {
 		return nil
 	}
 	u.mu.RLock()
-	state := u.state
+	state := cloneUserState(u.state)
 	u.mu.RUnlock()
 
 	stateJSON, err := json.Marshal(state)
@@ -421,37 +564,49 @@ func (u *UserModel) Infer(ctx context.Context) error {
 	return u.applyDiff(ctx, diff)
 }
 
-func (u *UserModel) applyDiff(ctx context.Context, diff userStateDiff) error {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-
-	var unlock func()
-	if u.store != nil {
-		// Serialize the whole read-modify-write with other processes (CLI
-		// confirm/reject) and sync the full state from disk first, so this
-		// process's save cannot resurrect entries another process removed
-		// OR clobber style/focus/interaction sections another process just
-		// persisted (applyDiff saves the entire state, so it must start
-		// from the on-disk truth, not from this process's stale copy).
-		var err error
-		unlock, err = u.store.WithLock()
-		if err != nil {
-			return fmt.Errorf("user model: pending store lock: %w", err)
-		}
-		defer unlock()
-		if disk, err := u.store.Load(); err == nil {
-			u.state = disk
-		} else {
-			log.Printf("extended memory: user model disk load failed, applying diff to in-memory state: %v", err)
-		}
+// sanitizeDiff filters every model-proposed field through scanner so callers
+// can run guard checks without holding u.mu or the cross-process file lock.
+func sanitizeDiff(diff userStateDiff, scanner func(string) bool) userStateDiff {
+	var clean userStateDiff
+	if diff.Style != nil {
+		var s StyleState
+		applyStyle(&s, diff.Style, scanner)
+		clean.Style = &s
 	}
+	if diff.Technical != nil {
+		var t TechnicalState
+		applyTechnical(&t, diff.Technical, scanner)
+		clean.Technical = &t
+	}
+	if diff.Focus != nil {
+		var f FocusState
+		applyFocus(&f, diff.Focus, scanner)
+		clean.Focus = &f
+	}
+	if diff.Interaction != nil {
+		var ip InteractionPatterns
+		applyInteraction(&ip, diff.Interaction, scanner)
+		clean.Interaction = &ip
+	}
+	for _, p := range diff.Pending {
+		if p.Field == "" || p.Value == "" {
+			continue
+		}
+		if !scanner(p.Field) || !scanner(p.Value) || (p.Evidence != "" && !scanner(p.Evidence)) {
+			log.Printf("extended memory: rejected pending review entry: field=%q value=%q", p.Field, p.Value)
+			continue
+		}
+		clean.Pending = append(clean.Pending, p)
+	}
+	return clean
+}
 
-	scanner := func(v string) bool { return u.scanContent(ctx, v) == nil }
-
-	applyStyle(&u.state.Style, diff.Style, scanner)
-	applyTechnical(&u.state.Technical, diff.Technical, scanner)
-	applyFocus(&u.state.CurrentFocus, diff.Focus, scanner)
-	applyInteraction(&u.state.InteractionPatterns, diff.Interaction, scanner)
+func (u *UserModel) mergeCleanDiff(target *UserState, diff userStateDiff) {
+	allowAll := func(string) bool { return true }
+	applyStyle(&target.Style, diff.Style, allowAll)
+	applyTechnical(&target.Technical, diff.Technical, allowAll)
+	applyFocus(&target.CurrentFocus, diff.Focus, allowAll)
+	applyInteraction(&target.InteractionPatterns, diff.Interaction, allowAll)
 
 	maxPending := u.cfg.UserStateMaxPending
 	if maxPending <= 0 {
@@ -462,37 +617,30 @@ func (u *UserModel) applyDiff(ctx context.Context, diff userStateDiff) error {
 	// doomed one that expiry then removes — losing the inference entirely.
 	if maxAge := u.cfg.UserStatePendingMaxAgeDays; maxAge != nil && *maxAge > 0 {
 		cutoff := time.Now().UTC().AddDate(0, 0, -*maxAge)
-		kept := u.state.PendingReview[:0]
-		for _, p := range u.state.PendingReview {
+		kept := target.PendingReview[:0]
+		for _, p := range target.PendingReview {
 			// Zero CreatedAt marks a legacy/hand-edited entry with no
 			// verifiable timestamp — treat it as expired, not immortal.
 			if p.CreatedAt.After(cutoff) {
 				kept = append(kept, p)
 			}
 		}
-		u.state.PendingReview = kept
+		target.PendingReview = kept
 	}
-	existing := make(map[string]bool, len(u.state.PendingReview))
-	for _, p := range u.state.PendingReview {
+	existing := make(map[string]bool, len(target.PendingReview))
+	for _, p := range target.PendingReview {
 		existing[p.Field+"\x00"+p.Value] = true
 	}
 	for _, p := range diff.Pending {
-		if p.Field == "" || p.Value == "" {
-			continue
-		}
-		if !scanner(p.Value) {
-			log.Printf("extended memory: rejected pending review value: %v", p.Value)
-			continue
-		}
 		// Dedup by (field, value): repeated inferences of the same fact must
 		// not pile up duplicate review entries — and must REFRESH the stored
 		// entry's CreatedAt, or continuously reinforced knowledge ages out at
 		// the expiry window while one-offs survive.
 		key := p.Field + "\x00" + p.Value
 		if existing[key] {
-			for i := range u.state.PendingReview {
-				if u.state.PendingReview[i].Field+"\x00"+u.state.PendingReview[i].Value == key {
-					u.state.PendingReview[i].CreatedAt = time.Now().UTC()
+			for i := range target.PendingReview {
+				if target.PendingReview[i].Field+"\x00"+target.PendingReview[i].Value == key {
+					target.PendingReview[i].CreatedAt = time.Now().UTC()
 				}
 			}
 			continue
@@ -508,28 +656,119 @@ func (u *UserModel) applyDiff(ctx context.Context, diff userStateDiff) error {
 		if p.CreatedAt.IsZero() {
 			p.CreatedAt = time.Now().UTC()
 		}
-		u.state.PendingReview = append(u.state.PendingReview, p)
+		target.PendingReview = append(target.PendingReview, p)
 	}
 	// Trim to maxPending by evicting the OLDEST entries (min CreatedAt),
 	// not by slice position — a just-refreshed reinforced entry must never
 	// be dropped while stale tail entries survive.
-	for len(u.state.PendingReview) > maxPending {
+	for len(target.PendingReview) > maxPending {
 		oldest := 0
-		for i, p := range u.state.PendingReview {
-			if p.CreatedAt.Before(u.state.PendingReview[oldest].CreatedAt) {
+		for i, p := range target.PendingReview {
+			if p.CreatedAt.Before(target.PendingReview[oldest].CreatedAt) {
 				oldest = i
 			}
 		}
-		u.state.PendingReview = append(u.state.PendingReview[:oldest], u.state.PendingReview[oldest+1:]...)
+		target.PendingReview = append(target.PendingReview[:oldest], target.PendingReview[oldest+1:]...)
 	}
-	// Write through under the flock: the on-disk pending array is the single
-	// source of truth shared with other processes (CLI confirm/reject).
-	// Without immediate persistence, entries would exist only in this
-	// process's memory and cross-process list/confirm would diverge.
-	if u.store != nil {
-		return u.store.Save(u.state)
+}
+
+func (u *UserModel) applyDiff(_ context.Context, diff userStateDiff) error {
+	if u.store == nil {
+		for range maxGuardRescanLoops {
+			u.mu.RLock()
+			g, cfg, gSeq := u.guard, u.guardCfg, u.guardSeq
+			needFullScan := u.stateGuardSeq < gSeq
+			seq := u.stateSeq
+			var snap UserState
+			if needFullScan {
+				snap = cloneUserState(u.state)
+			}
+			u.mu.RUnlock()
+
+			scanCtx, cancel := context.WithTimeout(context.Background(), userModelScanTimeout)
+			scanner := func(v string) bool { return scanContentWith(scanCtx, v, g, cfg) == nil }
+			cleanDiff := sanitizeDiff(diff, scanner)
+			if needFullScan {
+				snap = scanUserState(snap, scanner)
+			}
+			cancel()
+
+			u.mu.Lock()
+			if u.guardSeq != gSeq || (needFullScan && u.stateSeq != seq) {
+				u.mu.Unlock()
+				continue
+			}
+			if needFullScan {
+				u.state = snap
+				u.stateGuardSeq = gSeq
+			}
+			u.mergeCleanDiff(&u.state, cleanDiff)
+			u.stateSeq++
+			u.mu.Unlock()
+			return nil
+		}
+		return fmt.Errorf("user model: apply diff aborted due to concurrent guard updates")
 	}
-	return nil
+
+	var work UserState
+	var myDiskSeq uint64
+	committed := false
+	for range maxGuardRescanLoops {
+		// Pre-scan the incoming diff with a fresh bounded context before taking
+		// u.mu or the cross-process lock so a slow sidecar guard never stalls
+		// readers/processes and a nearly-expired LLM ctx cannot downgrade scans.
+		g, cfg, gSeq := u.guardSnapshot()
+		scanCtx, cancel := context.WithTimeout(context.Background(), userModelScanTimeout)
+		scanner := func(v string) bool { return scanContentWith(scanCtx, v, g, cfg) == nil }
+		cleanDiff := sanitizeDiff(diff, scanner)
+		cancel()
+
+		// Serialize the whole read-modify-write with other processes (CLI
+		// confirm/reject) and sync the full state from disk first, so this
+		// process's save cannot resurrect entries another process removed
+		// OR clobber style/focus/interaction sections another process just
+		// persisted (applyDiff saves the entire state, so it must start
+		// from the on-disk truth, not from this process's stale copy).
+		unlock, err := u.store.WithLock()
+		if err != nil {
+			return fmt.Errorf("user model: pending store lock: %w", err)
+		}
+		u.mu.RLock()
+		guardMoved := u.guardSeq != gSeq
+		u.mu.RUnlock()
+		if guardMoved {
+			unlock()
+			continue
+		}
+		work, err = u.store.Load()
+		if err != nil {
+			log.Printf("extended memory: user model disk load failed, applying diff to in-memory state: %v", err)
+			u.mu.RLock()
+			work = cloneUserState(u.state)
+			u.mu.RUnlock()
+		}
+		u.mergeCleanDiff(&work, cleanDiff)
+		if saveErr := u.store.Save(work); saveErr != nil {
+			unlock()
+			return saveErr
+		}
+		// Advance diskSeq while still holding the flock (lock order: flock -> u.mu)
+		// so out-of-order unlocked scans cannot overwrite newer disk commits.
+		u.mu.Lock()
+		u.diskSeq++
+		myDiskSeq = u.diskSeq
+		u.mu.Unlock()
+		unlock()
+		committed = true
+		break
+	}
+	if !committed {
+		return fmt.Errorf("user model: apply diff aborted due to concurrent guard updates")
+	}
+
+	// Rescan and publish unlocked using a fresh bounded context so tampered
+	// disk fields never enter in-memory state and concurrent commits stay ordered.
+	return u.publishDiskState(work, myDiskSeq, false)
 }
 
 func applyStyle(s *StyleState, d *StyleState, scanner func(string) bool) {
@@ -797,50 +1036,145 @@ func (u *UserModel) RejectPendingReview(id string) error {
 	return u.mutatePendingReview(id, nil)
 }
 
+func (u *UserModel) scanPendingCandidate(p PendingReview) (uint64, error) {
+	g, cfg, gSeq := u.guardSnapshot()
+	scanCtx, cancel := context.WithTimeout(context.Background(), userModelScanTimeout)
+	defer cancel()
+	if err := scanContentWith(scanCtx, p.Field, g, cfg); err != nil {
+		return gSeq, err
+	}
+	if err := scanContentWith(scanCtx, p.Value, g, cfg); err != nil {
+		return gSeq, err
+	}
+	return gSeq, nil
+}
+
 // mutatePendingReview re-reads the on-disk pending queue, removes the entry
 // with the given id, applies the optional mutation, writes the result
 // atomically, and reflects the converged state in memory.
 func (u *UserModel) mutatePendingReview(id string, apply func(*UserState, PendingReview)) error {
 	if u.store == nil {
 		// Checker-less in-memory model: operate on the in-memory queue.
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		return u.removePendingInMemory(id, apply)
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	unlock, err := u.store.WithLock()
-	if err != nil {
-		return fmt.Errorf("user model: pending store lock: %w", err)
-	}
-	defer unlock()
-
-	disk, err := u.store.Load()
-	if err != nil {
-		return err
-	}
-	// The disk state is authoritative in full — including style/focus — so a
-	// stale process cannot clobber another process's applied updates.
-
-	idx := -1
-	for i, p := range disk.PendingReview {
-		if p.ID == id {
-			idx = i
-			break
+		var scannedField, scannedValue string
+		var scannedGSeq uint64
+		hasScanned := false
+		for range maxGuardRescanLoops {
+			u.mu.Lock()
+			if u.stateGuardSeq < u.guardSeq {
+				g, cfg, gSeq := u.guard, u.guardCfg, u.guardSeq
+				seq := u.stateSeq
+				snap := cloneUserState(u.state)
+				u.mu.Unlock()
+				scanCtx, cancel := context.WithTimeout(context.Background(), userModelScanTimeout)
+				cleaned := scanUserState(snap, func(v string) bool { return scanContentWith(scanCtx, v, g, cfg) == nil })
+				cancel()
+				u.mu.Lock()
+				if u.guardSeq == gSeq && u.stateSeq == seq {
+					u.state = cleaned
+					u.stateSeq++
+					u.stateGuardSeq = gSeq
+				}
+				u.mu.Unlock()
+				continue
+			}
+			idx := -1
+			for i, p := range u.state.PendingReview {
+				if p.ID == id {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				u.mu.Unlock()
+				return fmt.Errorf("user model: pending review %s not found", id)
+			}
+			cand := u.state.PendingReview[idx]
+			if apply != nil && (!hasScanned || cand.Field != scannedField || cand.Value != scannedValue || u.guardSeq != scannedGSeq) {
+				u.mu.Unlock()
+				gSeq, err := u.scanPendingCandidate(cand)
+				if err != nil {
+					return fmt.Errorf("user model: pending review %s rejected by guard: %w", id, err)
+				}
+				scannedField, scannedValue, scannedGSeq, hasScanned = cand.Field, cand.Value, gSeq, true
+				continue
+			}
+			err := u.removePendingInMemory(id, apply)
+			if err == nil {
+				u.stateSeq++
+			}
+			u.mu.Unlock()
+			return err
 		}
+		return fmt.Errorf("user model: pending review %s could not be committed due to concurrent guard updates", id)
 	}
-	if idx < 0 {
-		return fmt.Errorf("user model: pending review %s not found", id)
+
+	var scannedField, scannedValue string
+	var scannedGSeq uint64
+	hasScanned := false
+	var disk UserState
+	var myDiskSeq uint64
+	committed := false
+
+	for range maxGuardRescanLoops {
+		unlock, err := u.store.WithLock()
+		if err != nil {
+			return fmt.Errorf("user model: pending store lock: %w", err)
+		}
+
+		disk, err = u.store.Load()
+		if err != nil {
+			unlock()
+			return err
+		}
+		// The disk state is authoritative in full — including style/focus — so a
+		// stale process cannot clobber another process's applied updates.
+
+		idx := -1
+		for i, p := range disk.PendingReview {
+			if p.ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			unlock()
+			return fmt.Errorf("user model: pending review %s not found", id)
+		}
+		cand := disk.PendingReview[idx]
+		if apply != nil {
+			u.mu.RLock()
+			curGSeq := u.guardSeq
+			u.mu.RUnlock()
+			if !hasScanned || cand.Field != scannedField || cand.Value != scannedValue || curGSeq != scannedGSeq {
+				unlock()
+				gSeq, scanErr := u.scanPendingCandidate(cand)
+				if scanErr != nil {
+					return fmt.Errorf("user model: pending review %s rejected by guard: %w", id, scanErr)
+				}
+				scannedField, scannedValue, scannedGSeq, hasScanned = cand.Field, cand.Value, gSeq, true
+				continue
+			}
+			apply(&disk, cand)
+		}
+		disk.PendingReview = append(disk.PendingReview[:idx], disk.PendingReview[idx+1:]...)
+		if err := u.store.Save(disk); err != nil {
+			unlock()
+			return err
+		}
+		// Advance diskSeq while still holding the flock (lock order: flock -> u.mu).
+		u.mu.Lock()
+		u.diskSeq++
+		myDiskSeq = u.diskSeq
+		u.mu.Unlock()
+		unlock()
+		committed = true
+		break
 	}
-	if apply != nil {
-		apply(&disk, disk.PendingReview[idx])
+	if !committed {
+		return fmt.Errorf("user model: pending review %s could not be committed due to concurrent guard updates", id)
 	}
-	disk.PendingReview = append(disk.PendingReview[:idx], disk.PendingReview[idx+1:]...)
-	if err := u.store.Save(disk); err != nil {
-		return err
-	}
-	u.state = disk
-	return nil
+
+	return u.publishDiskState(disk, myDiskSeq, false)
 }
 
 // removePendingInMemory removes an entry from the in-memory queue (used when

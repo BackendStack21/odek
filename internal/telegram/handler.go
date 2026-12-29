@@ -420,6 +420,8 @@ func (h *Handler) handleCallback(cq *CallbackQuery) {
 		switch outcome {
 		case callbackAccepted:
 			ack = approvalToast(cq.Data)
+		case callbackTrustDisallowed:
+			ack = "❌ Denied: trust-session is not available for this operation"
 		case callbackWrongUser:
 			ack = "⛔ Not applied: only the user who started this operation can answer"
 		default:

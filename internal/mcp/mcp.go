@@ -202,10 +202,16 @@ func (s *protocolState) observe(line []byte) {
 			s.toolCallAllowed.Store(s.legacyInitialized.Load())
 			return
 		}
+		if version != gomcp.ProtocolVersion20260728 {
+			// go-mcp v2 accepts a supported legacy protocolVersion in _meta on
+			// an already-initialized legacy session.
+			s.toolCallAllowed.Store(supportedProtocolVersion(version) && s.legacyInitialized.Load())
+			return
+		}
 		var capabilities map[string]json.RawMessage
 		capabilitiesOK := json.Unmarshal(meta["io.modelcontextprotocol/clientCapabilities"], &capabilities) == nil &&
 			capabilities != nil
-		s.toolCallAllowed.Store(version == gomcp.ProtocolVersion20260728 && capabilitiesOK)
+		s.toolCallAllowed.Store(capabilitiesOK)
 	}
 }
 

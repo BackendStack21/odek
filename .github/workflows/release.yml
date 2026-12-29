@@ -21,8 +21,8 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          # Minimum supported build toolchain is Go 1.25.12 (go.mod floor);
-          # "1.25" resolves to the latest 1.25.x patch release.
+          # Minimum supported build toolchain is Go 1.27.5 (go.mod floor);
+          # "1.27" resolves to the latest 1.27.x patch release.
           go-version: "1.27"
 
       - name: build
@@ -55,11 +55,9 @@ jobs:
       - name: checksums
         run: sha256sum odek-* > checksums.txt
 
-      # SPDX SBOM of the whole release directory: all four binaries plus the
-      # go.mod dependency set in one document (sbom-action's directory-catalog
-      # default; the single-artifact input is invalid in v0.24.x). Upload
-      # handled by the release step so the SBOM ships signed like every other
-      # asset.
+      # SPDX SBOM of the release directory binaries (sbom-action's
+      # directory-catalog default; the single-artifact input is invalid in
+      # v0.24.x). Uploaded by the release step alongside the signed assets.
       - name: SBOM
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         with:
@@ -112,4 +110,5 @@ jobs:
             odek-*
             checksums.txt
             checksums.txt.bundle
+            checksums.txt.attestation.bundle
           generate_release_notes: true

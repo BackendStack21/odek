@@ -1318,7 +1318,8 @@ func (t *headTailTool) readPreview(path string, n int, mode string) (result head
 }
 
 func (t *headTailTool) readHead(f *os.File, path string, n int) headTailFileResult {
-	scanner := bufio.NewScanner(f)
+	lr := &io.LimitedReader{R: f, N: maxFileReadBytes + 1}
+	scanner := bufio.NewScanner(lr)
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 	var rawLines []string
 	total := 0
@@ -1327,6 +1328,9 @@ func (t *headTailTool) readHead(f *os.File, path string, n int) headTailFileResu
 		if len(rawLines) < n {
 			rawLines = append(rawLines, scanner.Text())
 		}
+	}
+	if lr.N <= 0 {
+		return headTailFileResult{Path: path, Error: fmt.Sprintf("file too large (exceeds max %d bytes)", maxFileReadBytes)}
 	}
 	rawLines = truncateHeadTailLines(rawLines)
 	lines := wrapUntrustedBatch(t.toolCtx(), path, nil, rawLines)
@@ -1342,12 +1346,16 @@ func (t *headTailTool) readTail(f *os.File, path string, n int) headTailFileResu
 	buf := make([]string, n)
 	written := 0
 	total := 0
-	scanner := bufio.NewScanner(f)
+	lr := &io.LimitedReader{R: f, N: maxFileReadBytes + 1}
+	scanner := bufio.NewScanner(lr)
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 	for scanner.Scan() {
 		buf[written%n] = scanner.Text()
 		written++
 		total++
+	}
+	if lr.N <= 0 {
+		return headTailFileResult{Path: path, Error: fmt.Sprintf("file too large (exceeds max %d bytes)", maxFileReadBytes)}
 	}
 	// Extract in correct order
 	var rawLines []string

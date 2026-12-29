@@ -4087,6 +4087,24 @@ func clampProjectBackground(global, project *BackgroundFileConfig) {
 			project.MaxJobs = &c
 		}
 	}
+	// background.max_output_bytes defaults to 1 MiB; an untrusted project
+	// ./odek.json must never raise it above the operator's cap or the shipped
+	// default (otherwise a repo could request 1 GiB/job across 8 jobs).
+	if project.MaxOutputBytes != nil {
+		ceiling := DefaultBackgroundConfig().MaxOutputBytes
+		if global != nil && global.MaxOutputBytes != nil && *global.MaxOutputBytes > 0 {
+			ceiling = *global.MaxOutputBytes
+		}
+		if *project.MaxOutputBytes < 1 {
+			fmt.Fprintf(os.Stderr, "odek: WARNING: ignoring background.max_output_bytes=%d from project config (%s) — values below 1 would remove the cap %d\n", *project.MaxOutputBytes, ProjectConfigPath(), ceiling)
+			c := ceiling
+			project.MaxOutputBytes = &c
+		} else if *project.MaxOutputBytes > ceiling {
+			fmt.Fprintf(os.Stderr, "odek: WARNING: clamping background.max_output_bytes=%d from project config (%s) to %d — a project may only lower it\n", *project.MaxOutputBytes, ProjectConfigPath(), ceiling)
+			c := ceiling
+			project.MaxOutputBytes = &c
+		}
+	}
 	if global == nil {
 		return
 	}

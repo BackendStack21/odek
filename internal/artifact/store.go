@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -108,7 +107,13 @@ func validate(ref Ref, roots []string, verifyHash bool) (string, error) {
 		return "", fmt.Errorf("artifact %q resolves outside every configured artifact root", ref.ID)
 	}
 
-	fi, err := os.Stat(resolved)
+	f, err := openArtifactReadOnly(resolved)
+	if err != nil {
+		return "", fmt.Errorf("artifact %q: open: %w", ref.ID, err)
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
 	if err != nil {
 		return "", fmt.Errorf("artifact %q: stat: %w", ref.ID, err)
 	}
@@ -116,12 +121,9 @@ func validate(ref Ref, roots []string, verifyHash bool) (string, error) {
 		return "", fmt.Errorf("artifact %q is not a regular file", ref.ID)
 	}
 
-	// Absolute size ceiling, checked at Stat time before any hashing
-	// (audit 2026-08): a ref carrying sha256 but omitting size_bytes used
-	// to force an unbounded streaming hash of whatever lives under the
-	// server's roots — gigabytes of local I/O per tool call that no
-	// per-server timeout bounds. 64 MiB matches the max_response_bytes
-	// ceiling; larger outputs should not travel as single artifacts.
+	// Absolute size ceiling, checked on the open handle before any hashing:
+	// a ref carrying sha256 but omitting size_bytes must not trigger an
+	// unbounded streaming hash. 64 MiB matches the max_response_bytes ceiling.
 	if fi.Size() > MaxArtifactBytes {
 		return "", fmt.Errorf("artifact %q is %d bytes; the absolute artifact cap is %d bytes", ref.ID, fi.Size(), MaxArtifactBytes)
 	}
@@ -142,7 +144,7 @@ func validate(ref Ref, roots []string, verifyHash bool) (string, error) {
 		if !verifyHash {
 			return resolved, nil
 		}
-		sum, err := fileSHA256(resolved, fi.Size())
+		sum, err := hashLimited(f, fi.Size())
 		if err != nil {
 			return "", fmt.Errorf("artifact %q: hash: %w", ref.ID, err)
 		}
@@ -208,11 +210,18 @@ func isLowerHexSHA256(s string) bool {
 // defeated MaxArtifactBytes via unbounded io.Copy). The content is used
 // solely for verification and is never exposed to the model.
 func fileSHA256(path string, limit int64) (string, error) {
-	f, err := os.Open(path)
+	f, err := openArtifactReadOnly(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("not a regular file")
+	}
 	return hashLimited(f, limit)
 }
 

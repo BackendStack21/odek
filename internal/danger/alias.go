@@ -32,6 +32,27 @@ func newAliasTable() *aliasTable {
 	return &aliasTable{defs: make(map[string][]string), hashed: make(map[string]bool)}
 }
 
+func (a *aliasTable) size() int {
+	if a == nil {
+		return 0
+	}
+	return len(a.defs) + len(a.hashed)
+}
+
+func (a *aliasTable) clone() *aliasTable {
+	c := newAliasTable()
+	if a == nil {
+		return c
+	}
+	for k, v := range a.defs {
+		c.defs[k] = append([]string(nil), v...)
+	}
+	for k, v := range a.hashed {
+		c.hashed[k] = v
+	}
+	return c
+}
+
 // aliasExpansion is one reading of an aliased command: the shell text it
 // expands to and the alias names expanded on the way.
 type aliasExpansion struct {

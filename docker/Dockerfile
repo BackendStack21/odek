@@ -6,7 +6,7 @@
 # ---- build stage ----
 # Stays on Alpine: the binary is built with CGO_ENABLED=0 (fully static), so it
 # runs unchanged on the Debian runtime stage below.
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 WORKDIR /src
 
 # Cache modules first
@@ -149,7 +149,7 @@ COPY --from=minicpm /usr/local/share/minicpm-v/models/ /usr/local/share/minicpm-
 #     match Go's release naming.
 #   - Bun uses its official installer (glibc build); it needs unzip. BUN_INSTALL
 #     puts bun on PATH at /usr/local/bin/bun.
-ARG GO_VERSION=1.25.4
+ARG GO_VERSION=1.27.5
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-pip python3-venv unzip \
  && rm -rf /var/lib/apt/lists/* \

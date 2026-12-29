@@ -744,19 +744,18 @@ func formatDefaultQuirks(f sdk.Format) (sdk.Quirks, bool) {
 // Official Anthropic/Gemini path suffixes are stripped by the caller
 // before this is used as a WithBaseURL value.
 func InferProvider(baseURL string) string {
-	u := strings.ToLower(baseURL)
 	switch {
-	case strings.Contains(u, "api.anthropic.com"):
+	case isURLHost(baseURL, "api.anthropic.com"):
 		return "anthropic"
-	case strings.Contains(u, "generativelanguage.googleapis.com"):
+	case isURLHost(baseURL, "generativelanguage.googleapis.com"):
 		return "gemini"
-	case strings.Contains(u, "api.openai.com"):
+	case isURLHost(baseURL, "api.openai.com"):
 		return "openai"
-	case strings.Contains(u, "api.deepseek.com"):
+	case isURLHost(baseURL, "api.deepseek.com"):
 		return "deepseek"
-	case strings.Contains(u, "api.z.ai") || strings.Contains(u, "bigmodel.cn"):
+	case isURLHost(baseURL, "api.z.ai") || isURLHost(baseURL, "bigmodel.cn"):
 		return "zai"
-	case strings.Contains(u, "api.moonshot.ai"):
+	case isURLHost(baseURL, "api.moonshot.ai"):
 		return "kimi"
 	case isURLHost(baseURL, "openrouter.ai"):
 		return "openrouter"

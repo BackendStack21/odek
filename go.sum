@@ -4,8 +4,8 @@ github.com/BackendStack21/go-mcp/v2 v2.0.0 h1:7mxObGHPMslms5eIrY10KSraSrnFKXYqP6
 github.com/BackendStack21/go-mcp/v2 v2.0.0/go.mod h1:OQCsZt50YP9SESSVSouATBhpCWPZzHhTzcZih52ApaU=
 github.com/BackendStack21/go-vector v1.5.0 h1:juhoy5sOQbtpJswQCq/IqWQQ4l3/Ktn9JIH5ZXAV6G8=
 github.com/BackendStack21/go-vector v1.5.0/go.mod h1:TkxZEqKGeN38QNWUoQt4xJcf6n2kI1pY7nu6ibXK1Yo=
-github.com/BackendStack21/kTerminalUI v1.0.1 h1:k2TbnGo9WC/QfcCQGnvas7tYOn3e8zxvKoRB1kkUsPk=
-github.com/BackendStack21/kTerminalUI v1.0.1/go.mod h1:u/nYMI0CZVlJvhtK4OKPwK5VWzkhOK52eW7FjXOzgiM=
+github.com/BackendStack21/kTerminalUI v1.0.2 h1:z2W665rpuY4EbWfdKKucKpVhINBJbJRVrKe53Yztgts=
+github.com/BackendStack21/kTerminalUI v1.0.2/go.mod h1:u/nYMI0CZVlJvhtK4OKPwK5VWzkhOK52eW7FjXOzgiM=
 golang.org/x/image v0.49.0 h1:Qtqdy1fMtVp/Lg1555q6Xv/m6KmImY62ehi5b+qsbxI=
 golang.org/x/image v0.49.0/go.mod h1:Z/n6QWDp5NMaE+pq/cGnoSYXTDNMrrvXbw32qa2azgM=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=

@@ -1078,6 +1078,13 @@ func (c *Client) call(ctx context.Context, method string, params json.RawMessage
 	case <-ctx.Done():
 		return nil, queued.fail(ctx.Err())
 	case <-c.closed:
+		select {
+		case cr, ok := <-respCh:
+			if ok && cr.err != nil {
+				return nil, cr.err
+			}
+		default:
+		}
 		return nil, queued.fail(fmt.Errorf("connection closed before response received"))
 	case cr, ok := <-respCh:
 		if !ok {
@@ -1335,17 +1342,6 @@ func (c *Client) readLoop() {
 	}
 	c.mu.Unlock()
 
-	if oversized {
-		// Fail closed: the stream is desynchronised, so end the session
-		// instead of leaving a live server nobody is reading from.
-		if c.stdin != nil {
-			c.stdin.Close()
-		}
-		if c.cmd != nil && c.cmd.Process != nil {
-			_ = c.cmd.Process.Kill()
-		}
-	}
-
 	for _, ch := range pending {
 		if oversized {
 			select {
@@ -1354,6 +1350,18 @@ func (c *Client) readLoop() {
 			}
 		}
 		close(ch)
+	}
+
+	if oversized {
+		// Fail closed: the stream is desynchronised, so end the session
+		// instead of leaving a live server or idle writeLoop behind.
+		c.closeOnce.Do(func() { close(c.closed) })
+		if c.stdin != nil {
+			c.stdin.Close()
+		}
+		if c.cmd != nil && c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+		}
 	}
 }
 

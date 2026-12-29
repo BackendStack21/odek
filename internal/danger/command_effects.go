@@ -1015,11 +1015,13 @@ func sedScanScript(script string, strict bool) sedScriptScan {
 			continue
 		}
 		if script[i] == '#' {
-			end := "\n"
+			// tokenizeMarked rewrites '\n' to ';' inside quoted arguments, so
+			// stop comments on ';' in both modes to keep subsequent statements
+			// visible to flag/exec checks.
 			if strict {
-				end, comment = ";\n", true
+				comment = true
 			}
-			nl := strings.IndexAny(script[i:], end)
+			nl := strings.IndexAny(script[i:], ";\n")
 			if nl < 0 {
 				return res
 			}
@@ -1070,28 +1072,36 @@ func sedScanScript(script string, strict bool) sedScriptScan {
 					j += 2
 					continue
 				}
-				if cmd == 's' && seps == 0 && script[j] == '[' {
-					j = sedSkipBracket(script, j)
-					continue
-				}
 				if script[j] == delim {
 					seps++
 					if seps == 2 {
 						j++
 						break
 					}
+					j++
+					continue
+				}
+				if cmd == 's' && seps == 0 && script[j] == '[' {
+					j = sedSkipBracket(script, j)
+					continue
 				}
 				j++
 			}
 			if seps == 2 && cmd == 's' {
 				// Scan flags until `;`, `}`, `\n`, or end; a `w` flag consumes
-				// the rest of the line as its write filename.
+				// the write filename, but tokenizeMarked rewrites `\n` to `;`
+				// inside quoted arguments, so stop on `;` as well so any
+				// subsequent sed statement stays parsed.
 				flagStart := j
+				var fullWritePath string
 				for j < len(script) && script[j] != ';' && script[j] != '}' && script[j] != '\n' {
 					if script[j] == 'w' {
-						for j < len(script) && script[j] != '\n' {
-							j++
+						line, _, _ := strings.Cut(script[j+1:], "\n")
+						short, _, _ := strings.Cut(line, ";")
+						if strict {
+							fullWritePath = strings.TrimSpace(line)
 						}
+						j += 1 + len(short)
 						break
 					}
 					j++
@@ -1100,7 +1110,11 @@ func sedScanScript(script string, strict bool) sedScriptScan {
 				res.subFlags = append(res.subFlags, flags)
 				if _, path, ok := strings.Cut(flags, "w"); ok {
 					res.hasFileIO = true
-					res.writeTargets = append(res.writeTargets, strings.TrimSpace(path))
+					shortTarget := strings.TrimSpace(path)
+					res.writeTargets = append(res.writeTargets, shortTarget)
+					if fullWritePath != "" && fullWritePath != shortTarget {
+						res.writeTargets = append(res.writeTargets, fullWritePath)
+					}
 				}
 			}
 			i = j

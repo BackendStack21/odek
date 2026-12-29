@@ -151,8 +151,11 @@ A plain (non-envelope) text result is always valid and needs no schema field.
 
 Validation **fails closed** on any violation: the resolved path (after symlink
 evaluation) must lie inside a configured `artifact_roots` entry; traversal
-(`..`), symlink escapes, non-`file://` URIs, hash/size mismatches, and missing
-files are all rejected. Artifact **content is never auto-read into the model
+(`..`), symlink escapes, non-`file://` URIs, non-regular files (FIFOs/devices,
+opened with `O_NOFOLLOW | O_NONBLOCK` on Unix so a named pipe cannot stall
+validation), files above the 64 MiB validation ceiling (checked before hashing
+even when `size_bytes` is omitted), hash/size mismatches, and missing files are
+all rejected. Artifact **content is never auto-read into the model
 context** — the model sees only the compact text plus per-artifact metadata
 lines (id, media type, size, short hash, summary).
 

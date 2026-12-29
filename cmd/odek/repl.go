@@ -266,6 +266,7 @@ func replCmd(args []string) error {
 	editor.history.Load(filepath.Join(odekDir(), historyFilename))
 	for {
 		fmt.Fprintf(os.Stderr, "─── Turn %d ───\n", turn+1)
+		editor.prompt = fmt.Sprintf("odek %d> ", turn+1)
 
 		input, err := editor.ReadLine()
 		if err != nil {

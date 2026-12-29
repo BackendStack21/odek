@@ -75,7 +75,7 @@ shows what each stage does.
 #   build: { context: .., dockerfile: docker/Dockerfile }).
 
 # ---- build stage ----
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 # go mod download → CGO_ENABLED=0 go build -ldflags "-s -w" → /out/odek
 # (fully static, so it runs unchanged on the Debian runtime stage)
 

@@ -40,6 +40,7 @@ type shList struct{ items []shItem }
 // shItem is one pipeline together with the operator that precedes it.
 type shItem struct {
 	op     string
+	bg     bool // true when followed by `&` (including trailing `&` inside `{ ... & }`)
 	stages []shStage
 }
 
@@ -104,9 +105,10 @@ const literalMark = "\x00lit:"
 
 func unmark(tok string) string { return strings.TrimPrefix(tok, literalMark) }
 
-// parseShell parses a token stream produced by tokenizeMarked. ops reports
-// which tokens are operators; nil means all of them are.
-func parseShell(tokens []string, ops []bool) shProgram {
+// parseShellQuoted parses a token stream produced by tokenizeMarkedFull so
+// quoted reserved words (e.g. 'fi', 'if', ']]', 'esac') remain ordinary data
+// words rather than opening or closing shell constructs.
+func parseShellQuoted(tokens []string, ops, quoted []bool) shProgram {
 	p := &shParser{toks: append([]string(nil), tokens...)}
 	for _, tok := range tokens {
 		p.budget += 4 * len(tok)
@@ -115,6 +117,13 @@ func parseShell(tokens []string, ops []bool) shProgram {
 	if ops != nil {
 		for i, tok := range p.toks {
 			if !ops[i] && (tok == "(" || tok == ")" || isArithToken(tok) || operatorLookalikes[tok]) {
+				p.toks[i] = literalMark + tok
+			}
+		}
+	}
+	if quoted != nil {
+		for i, tok := range p.toks {
+			if i < len(quoted) && quoted[i] && isShellStructuralKeyword(tok) && !strings.HasPrefix(tok, literalMark) {
 				p.toks[i] = literalMark + tok
 			}
 		}
@@ -142,7 +151,11 @@ func flatList(tokens []string) shList {
 	for i, segment := range splitSegments(tokens) {
 		item := shItem{op: ops[i]}
 		for _, stage := range splitPipes(segment) {
-			item.stages = append(item.stages, shStage{words: stage})
+			words := make([]string, len(stage))
+			for j, w := range stage {
+				words[j] = unmark(w)
+			}
+			item.stages = append(item.stages, shStage{words: words})
 		}
 		list.items = append(list.items, item)
 	}
@@ -198,6 +211,14 @@ func (p *shParser) parseList() shList {
 			tok := p.peek()
 			if !isListSeparator(tok) || p.waitingFor(tok) {
 				break
+			}
+			if tok == "&" && len(list.items) > 0 {
+				for j := len(list.items) - 1; j >= 0 && !list.items[j].bg; j-- {
+					list.items[j].bg = true
+					if list.items[j].op != "&&" && list.items[j].op != "||" {
+						break
+					}
+				}
 			}
 			if tok == ";" && (pending == "&&" || pending == "||") {
 				p.pos++
@@ -279,6 +300,21 @@ func isArithToken(tok string) bool {
 }
 
 func (p *shParser) parseStage() shStage {
+	for !p.atEnd() {
+		tok := p.peek()
+		if tok == "!" {
+			p.pos++
+			continue
+		}
+		if tok == "time" && p.timeKeyword() {
+			p.pos++
+			for strings.HasPrefix(p.peek(), "-") && !p.atEnd() {
+				p.pos++
+			}
+			continue
+		}
+		break
+	}
 	if p.atEnd() {
 		return shStage{}
 	}
@@ -288,15 +324,6 @@ func (p *shParser) parseStage() shStage {
 		return shStage{}
 	case p.waitingFor(tok) || strayClosers[tok] || isListSeparator(tok):
 		return shStage{}
-	case tok == "!":
-		p.pos++
-		return p.parseStage()
-	case tok == "time" && p.timeKeyword():
-		p.pos++
-		for strings.HasPrefix(p.peek(), "-") && !p.atEnd() {
-			p.pos++
-		}
-		return p.parseStage()
 	case tok == "coproc":
 		return p.parseCoproc()
 	case compoundStart(tok) || tok == "function":
@@ -319,6 +346,10 @@ func (p *shParser) timeKeyword() bool {
 }
 
 func (p *shParser) parseCoproc() shStage {
+	if !p.enter() {
+		return shStage{}
+	}
+	defer p.leave()
 	start := p.pos
 	p.pos++
 	p.async = true
@@ -707,6 +738,7 @@ func (p *shParser) parseCase() *shNode {
 			}
 			if tok == "|" {
 				p.pos++
+				p.skipSemicolons()
 				continue
 			}
 			if dataBreak(tok) || isListSeparator(tok) {
@@ -827,11 +859,11 @@ func (n *shNode) collectStages(out *[][]string) {
 	}
 }
 
-// commandStages returns every simple-command stage found in the tokens, with
-// compound structure removed.
-func commandStages(tokens []string, ops []bool) [][]string {
+// commandStagesQuoted returns every simple-command stage found in the tokens,
+// with compound structure removed and quoted reserved words preserved as data.
+func commandStagesQuoted(tokens []string, ops, quoted []bool) [][]string {
 	var out [][]string
-	parseShell(tokens, ops).list.collectStages(&out)
+	parseShellQuoted(tokens, ops, quoted).list.collectStages(&out)
 	return out
 }
 
@@ -900,9 +932,35 @@ func (c *chainState) record(s *shellAnalysisState, before stateSnap) {
 
 // stateSnap is a copy of the analysis state a branch or iteration starts from.
 type stateSnap struct {
-	cwd       string
-	uncertain bool
-	vars      map[string]string
+	cwd                 string
+	uncertain           bool
+	vars                map[string]string
+	sensitiveVars       map[string]bool
+	defaultVals         map[string][]string
+	defaultValsOverflow map[string]bool
+	defaultOverflow     bool
+}
+
+func cloneBoolMap(src map[string]bool) map[string]bool {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]bool, len(src))
+	for name, ok := range src {
+		dst[name] = ok
+	}
+	return dst
+}
+
+func cloneDefaultVals(src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string][]string, len(src))
+	for name, vals := range src {
+		dst[name] = append([]string(nil), vals...)
+	}
+	return dst
 }
 
 func (s *shellAnalysisState) snapshot() stateSnap {
@@ -910,7 +968,14 @@ func (s *shellAnalysisState) snapshot() stateSnap {
 	for name, value := range s.vars {
 		vars[name] = value
 	}
-	return stateSnap{cwd: s.cwd, uncertain: s.uncertain, vars: vars}
+	return stateSnap{
+		cwd:                 s.cwd,
+		uncertain:           s.uncertain,
+		vars:                vars,
+		sensitiveVars:       cloneBoolMap(s.sensitiveVars),
+		defaultVals:         cloneDefaultVals(s.defaultVals),
+		defaultValsOverflow: cloneBoolMap(s.defaultValsOverflow),
+	}
 }
 
 func (s *shellAnalysisState) restore(snap stateSnap) {
@@ -919,10 +984,20 @@ func (s *shellAnalysisState) restore(snap stateSnap) {
 	for name, value := range snap.vars {
 		s.vars[name] = value
 	}
+	s.sensitiveVars = cloneBoolMap(snap.sensitiveVars)
+	s.defaultVals = cloneDefaultVals(snap.defaultVals)
+	s.defaultValsOverflow = cloneBoolMap(snap.defaultValsOverflow)
+	if snap.defaultOverflow && s.work != nil {
+		s.work.defaultOverflow = true
+	}
 }
 
 func (a stateSnap) equal(b stateSnap) bool {
-	if a.cwd != b.cwd || a.uncertain != b.uncertain || len(a.vars) != len(b.vars) {
+	if a.cwd != b.cwd || a.uncertain != b.uncertain ||
+		len(a.vars) != len(b.vars) ||
+		len(a.sensitiveVars) != len(b.sensitiveVars) ||
+		len(a.defaultVals) != len(b.defaultVals) ||
+		len(a.defaultValsOverflow) != len(b.defaultValsOverflow) {
 		return false
 	}
 	for name, value := range a.vars {
@@ -930,24 +1005,123 @@ func (a stateSnap) equal(b stateSnap) bool {
 			return false
 		}
 	}
+	for name, v := range a.sensitiveVars {
+		if b.sensitiveVars[name] != v {
+			return false
+		}
+	}
+	for name, v := range a.defaultValsOverflow {
+		if b.defaultValsOverflow[name] != v {
+			return false
+		}
+	}
+	for name, vals := range a.defaultVals {
+		other, ok := b.defaultVals[name]
+		if !ok || len(other) != len(vals) {
+			return false
+		}
+		for i := range vals {
+			if other[i] != vals[i] {
+				return false
+			}
+		}
+	}
 	return true
 }
 
 // joinSnapshots is the state that holds whichever of the snapshots the shell
 // ends in: only what every one of them agrees on stays known, and a
-// directory that differs becomes unknown.
+// directory that differs becomes unknown. Candidate defaultVals and
+// sensitiveVars across all branches are unioned (up to bounded caps) so an
+// untaken branch cannot shadow a credential fragment from another branch;
+// per-variable cap overflow is tracked in defaultValsOverflow so benign
+// unread variables never trigger Unknown while reads fail closed.
 func joinSnapshots(base stateSnap, others ...stateSnap) stateSnap {
-	out := stateSnap{cwd: base.cwd, uncertain: base.uncertain, vars: make(map[string]string, len(base.vars))}
+	out := stateSnap{
+		cwd:                 base.cwd,
+		uncertain:           base.uncertain,
+		vars:                make(map[string]string, len(base.vars)),
+		sensitiveVars:       cloneBoolMap(base.sensitiveVars),
+		defaultVals:         cloneDefaultVals(base.defaultVals),
+		defaultValsOverflow: cloneBoolMap(base.defaultValsOverflow),
+		defaultOverflow:     base.defaultOverflow,
+	}
 	for name, value := range base.vars {
 		out.vars[name] = value
 	}
+	markVarOverflow := func(name string) {
+		if out.defaultValsOverflow == nil {
+			out.defaultValsOverflow = make(map[string]bool)
+		}
+		out.defaultValsOverflow[name] = true
+	}
+	addDefaultCand := func(name, val string) {
+		if name == "" || val == "" || len(val) > maxDefaultValBytes || strings.Contains(val, dynamicSubstToken) {
+			return
+		}
+		if out.defaultVals == nil {
+			out.defaultVals = make(map[string][]string)
+		}
+		list, exists := out.defaultVals[name]
+		if !exists && len(out.defaultVals) >= maxDefaultValEntries {
+			out.defaultOverflow = true
+			return
+		}
+		for _, existing := range list {
+			if existing == val {
+				return
+			}
+		}
+		if len(list) >= maxDefaultValsPerVar {
+			markVarOverflow(name)
+			return
+		}
+		out.defaultVals[name] = append(list, val)
+	}
 	for _, other := range others {
+		if other.defaultOverflow {
+			out.defaultOverflow = true
+		}
 		if other.cwd != base.cwd || other.uncertain != base.uncertain {
 			out.uncertain = true
 		}
 		for name, value := range out.vars {
 			if v, ok := other.vars[name]; !ok || v != value {
 				delete(out.vars, name)
+			}
+		}
+		for name, ok := range other.sensitiveVars {
+			if ok {
+				if out.sensitiveVars == nil {
+					out.sensitiveVars = make(map[string]bool)
+				}
+				out.sensitiveVars[name] = true
+			}
+		}
+		for name, ok := range other.defaultValsOverflow {
+			if ok {
+				markVarOverflow(name)
+			}
+		}
+		for name, vals := range other.defaultVals {
+			for _, v := range vals {
+				addDefaultCand(name, v)
+			}
+		}
+	}
+	// If any variable has defaultVals in one branch and a literal vars value
+	// in another branch (dropped from out.vars), keep that literal candidate
+	// too so mixed plain/default assignments across branches are preserved.
+	for name := range out.defaultVals {
+		if _, agrees := out.vars[name]; agrees {
+			continue
+		}
+		if v, ok := base.vars[name]; ok {
+			addDefaultCand(name, v)
+		}
+		for _, other := range others {
+			if v, ok := other.vars[name]; ok {
+				addDefaultCand(name, v)
 			}
 		}
 	}

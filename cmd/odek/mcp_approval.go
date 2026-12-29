@@ -252,13 +252,9 @@ func approveMCPToolsWithTTY(projectDir, serverName string, cfg mcpclient.ServerC
 	var out []mcpclient.ToolDef
 
 	for _, def := range defs {
-		// Guard-scan every string in the input schema and cap its size. A
-		// tainted or oversized schema is rejected before it can enter the
-		// model's tool catalogue.
-		if err := scanMCPSchema(def.InputSchema, serverName, def.Name, g, guardCfg); err != nil {
-			fmt.Fprintf(os.Stderr, "odek: warning: %v; skipping tool %q\n", err, def.Name)
-			continue
-		}
+		// Enforce the schema size cap BEFORE walking and guard-scanning every
+		// string in the schema, so a multi-megabyte hostile tools/list payload
+		// cannot amplify CPU or sidecar guard RPCs.
 		schemaHash, schemaSize, err := mcpSchemaSummary(def.InputSchema)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "odek: warning: mcp server %q tool %q: schema serialization failed: %v; skipping\n", serverName, def.Name, err)
@@ -267,6 +263,10 @@ func approveMCPToolsWithTTY(projectDir, serverName string, cfg mcpclient.ServerC
 		if schemaSize > maxMCPSchemaBytes {
 			fmt.Fprintf(os.Stderr, "odek: warning: mcp server %q tool %q: schema too large (%d bytes, max %d); skipping\n",
 				serverName, def.Name, schemaSize, maxMCPSchemaBytes)
+			continue
+		}
+		if err := scanMCPSchema(def.InputSchema, serverName, def.Name, g, guardCfg); err != nil {
+			fmt.Fprintf(os.Stderr, "odek: warning: %v; skipping tool %q\n", err, def.Name)
 			continue
 		}
 

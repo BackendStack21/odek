@@ -19,8 +19,8 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          # Minimum supported build toolchain is Go 1.25.12 (go.mod floor);
-          # "1.25" resolves to the latest 1.25.x patch release.
+          # Minimum supported build toolchain is Go 1.27.5 (go.mod floor);
+          # "1.27" resolves to the latest 1.27.x patch release.
           go-version: "1.27"
 
       - name: build
@@ -117,7 +117,7 @@ jobs:
         with:
           # Latest stable toolchain: stdlib advisories are assessed against
           # the newest patch release, and module advisories (e.g. x/net) are
-          # toolchain-independent. The go.mod floor (go 1.25.12) pins the
+          # toolchain-independent. The go.mod floor (go 1.27.5) pins the
           # minimum toolchain for downstream builders.
           go-version: "stable"
 

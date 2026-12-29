@@ -202,8 +202,10 @@ func (em *ExtendedMemory) SetGuard(g guard.Guard, cfg guard.Config) {
 	if em == nil {
 		return
 	}
+	em.mu.Lock()
 	em.guard = g
 	em.guardCfg = cfg
+	em.mu.Unlock()
 	if em.userModel != nil {
 		em.userModel.SetGuard(g, cfg)
 	}
@@ -214,7 +216,10 @@ func (em *ExtendedMemory) SetGuard(g guard.Guard, cfg guard.Config) {
 
 // scanContent runs the guard against an extended-memory-scoped input.
 func (em *ExtendedMemory) scanContent(ctx context.Context, content string) error {
-	if err := guard.ScanContentWithScope(ctx, content, em.guard, &em.guardCfg, "memory"); err != nil {
+	em.mu.RLock()
+	g, cfg := em.guard, em.guardCfg
+	em.mu.RUnlock()
+	if err := guard.ScanContentWithScope(ctx, content, g, &cfg, "memory"); err != nil {
 		return fmt.Errorf("extended memory: %v", err)
 	}
 	return nil

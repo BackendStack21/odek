@@ -436,5 +436,8 @@ func (c *Client) closeHTTP() {
 		if c.httpCancel != nil {
 			c.httpCancel()
 		}
+		if c.httpc != nil {
+			c.httpc.CloseIdleConnections()
+		}
 	})
 }

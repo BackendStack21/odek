@@ -35,12 +35,14 @@ type lexFrame struct {
 }
 
 type shellLex struct {
-	single bool // inside '...' or $'...'
-	ansi   bool // the single-quote span is an ANSI-C $'...' span (backslash escapes)
-	double bool
-	frames []lexFrame
-	unsure bool // shells do not agree on how to read what is up to here
-	glued  int  // the byte before this position is part of a word, whatever it is
+	single         bool // inside '...' or $'...'
+	ansi           bool // the single-quote span is an ANSI-C $'...' span (backslash escapes)
+	double         bool
+	dash           bool // POSIX sh/dash quoting rules inside arithmetic contexts
+	frames         []lexFrame
+	unsure         bool // shells do not agree on how to read what is up to here
+	glued          int  // the byte before this position is part of a word, whatever it is
+	bareArithSteps int  // total bytes inspected by looksLikeBareArith across this lex pass
 }
 
 // top reports whether the next byte is outside every quote and nested
@@ -62,7 +64,75 @@ func (l *shellLex) pop() {
 
 func (l *shellLex) inArith() bool {
 	n := len(l.frames)
-	return n > 0 && l.frames[n-1].kind == 'a'
+	if n == 0 {
+		return false
+	}
+	k := l.frames[n-1].kind
+	return k == 'a' || k == 'A'
+}
+
+// inArithContext reports whether the innermost enclosing command/arithmetic
+// frame is an arithmetic expansion `$((...))` (`'a'`), including inside a
+// `${...}` nested within `$((...))`. Bare `((...))` (`'A'`) is excluded since
+// bash-vs-dash quote differentials inside arithmetic apply to `$((...))`.
+func (l *shellLex) inArithContext() bool {
+	for k := len(l.frames) - 1; k >= 0; k-- {
+		switch l.frames[k].kind {
+		case 'a':
+			return true
+		case '$', '(', 'A':
+			return false
+		}
+	}
+	return false
+}
+
+func (l *shellLex) inNonCommandFrame() bool {
+	n := len(l.frames)
+	if n == 0 {
+		return false
+	}
+	k := l.frames[n-1].kind
+	return k == '{' || k == '[' || k == 'a' || k == 'A'
+}
+
+// looksLikeBareArith reports whether `((` at s[i:] looks like a bash
+// arithmetic command rather than two nested subshells (`((echo "hi"))` or
+// `((true; ...))`). Nested subshells containing statements/redirections/quotes
+// return false so they are tracked as two `'('` command frames instead of `'A'`.
+// Bounded by budget so runs of unclosed `((` stay O(N).
+func (l *shellLex) looksLikeBareArith(s string, i int) bool {
+	limit := 2*len(s) + 1024
+	if l.bareArithSteps >= limit {
+		return false
+	}
+	depth := 0
+	for j := i + 2; j < len(s); j++ {
+		l.bareArithSteps++
+		if l.bareArithSteps > limit {
+			return false
+		}
+		c := s[j]
+		switch c {
+		case '\\':
+			j++
+		case ';', '\n', '"', '\'', '`':
+			return false
+		case '<':
+			if j+1 < len(s) && s[j+1] == '<' && (j+2 >= len(s) || s[j+2] != '<') {
+				return false
+			}
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+				continue
+			}
+			return j+1 < len(s) && s[j+1] == ')'
+		}
+	}
+	return false
 }
 
 // commentLen returns the length of the comment starting at s[i] up to (not
@@ -77,7 +147,7 @@ func (l *shellLex) commentLen(s string, i int) int {
 		switch l.frames[n-1].kind {
 		case '{':
 			return 0
-		case 'a', '[':
+		case 'a', 'A', '[':
 			// Arithmetic to one shell is a list of commands to another.
 			l.unsure = true
 			return 0
@@ -121,7 +191,7 @@ func (l *shellLex) advance(s string, i int) int {
 		l.skipEscape(s, i)
 		return 2
 	}
-	if l.inArith() {
+	if l.inArith() && !l.double {
 		top := &l.frames[len(l.frames)-1]
 		switch c {
 		case '(':
@@ -147,14 +217,30 @@ func (l *shellLex) advance(s string, i int) int {
 			return n
 		}
 	case '\'':
-		if quoted {
+		if l.inArithContext() {
 			l.unsure = true
+			if l.dash {
+				break
+			}
+		} else if quoted {
+			l.unsure = true
+			// In bash, single quotes inside double-quoted `${...}` open a
+			// single-quoted span; in dash they are literal characters.
+			if !l.dash {
+				l.single = true
+			}
+			break
 		}
 		if !l.double {
 			l.single = true
 		}
 	case '"':
-		if quoted {
+		if l.inArithContext() {
+			l.unsure = true
+			if l.dash {
+				break
+			}
+		} else if quoted {
 			l.unsure = true
 		}
 		l.double = !l.double
@@ -200,8 +286,8 @@ func (l *shellLex) advance(s string, i int) int {
 		}
 	case '(':
 		if !l.double && !brace {
-			if i+1 < len(s) && s[i+1] == '(' {
-				l.push('a')
+			if i+1 < len(s) && s[i+1] == '(' && l.looksLikeBareArith(s, i) {
+				l.push('A')
 				return 2
 			}
 			l.push('(')
@@ -263,7 +349,13 @@ func asDash(cmd string) (string, bool) {
 		}
 		dash = out.String()
 	}
-	return dash, dash != cmd
+	// Inside `$(( ... ))` and `"${...}"`, bash and dash disagree on `'`/`"`.
+	// Join line continuations first so `$(\\\n(` or `$\`+`\n{` cannot hide
+	// an opener from triggering the dash reading.
+	joined := joinLineContinuations(cmd)
+	quoteDiff := (strings.Contains(joined, "$((") || strings.Contains(joined, "${")) &&
+		(strings.Contains(joined, "'") || strings.Contains(joined, "\""))
+	return dash, dash != cmd || quoteDiff
 }
 
 // ── Line continuations ─────────────────────────────────────────────────
@@ -274,11 +366,15 @@ func asDash(cmd string) (string, bool) {
 // so those are kept. Running first keeps a continued command line from being
 // split into two commands by the newline-to-separator rewrite.
 func joinLineContinuations(cmd string) string {
+	return joinLineContinuationsOpts(cmd, false)
+}
+
+func joinLineContinuationsOpts(cmd string, dash bool) string {
 	if !strings.Contains(cmd, "\\\n") {
 		return cmd
 	}
 	var out strings.Builder
-	var lex shellLex
+	lex := shellLex{dash: dash}
 	for i := 0; i < len(cmd); {
 		if cmd[i] == '\\' && i+1 < len(cmd) && cmd[i+1] == '\n' && !lex.single {
 			lex.skipEscape(cmd, i)
@@ -296,11 +392,15 @@ func joinLineContinuations(cmd string) string {
 // later phases track quotes and would read an apostrophe in a comment as a
 // quote opener that swallows the commands on the following lines.
 func stripComments(cmd string) string {
+	return stripCommentsOpts(cmd, false)
+}
+
+func stripCommentsOpts(cmd string, dash bool) string {
 	if !strings.Contains(cmd, "#") {
 		return cmd
 	}
 	var out strings.Builder
-	var lex shellLex
+	lex := shellLex{dash: dash}
 	for i := 0; i < len(cmd); {
 		if n := lex.commentLen(cmd, i); n > 0 {
 			i += n
@@ -356,12 +456,33 @@ func consumeHeredocs(cmd string) string {
 	var out strings.Builder
 	var lex shellLex
 	var pending []pendingHeredoc
+	pendingQuotedSub := false
 	segStart := 0
 	lineStart := 0
+	subStart := -1
+	lastRedefChecked := 0
+	balancedOut := 0
+	redefBytesBudget := 4*len(cmd) + 4096
+	atCmdStart := true
+	var compoundStack []string
+	prefixActive := false
+	afterCoproc := false
+	stickyUnsafe := false
+	topCaseState := func() string {
+		if len(compoundStack) == 0 {
+			return ""
+		}
+		top := compoundStack[len(compoundStack)-1]
+		if strings.HasPrefix(top, "case:") {
+			return top
+		}
+		return ""
+	}
 	for i := 0; i < len(cmd); {
 		c := cmd[i]
 		unquoted := !lex.single && !lex.double
-		if unquoted && c == '\n' {
+		nonCmd := lex.inNonCommandFrame()
+		if unquoted && !nonCmd && c == '\n' {
 			out.WriteByte('\n')
 			i++
 			if len(pending) > 0 {
@@ -369,44 +490,1029 @@ func consumeHeredocs(cmd string) string {
 				if !ok {
 					return cmd
 				}
+				if pendingQuotedSub && !heredocQuotedSubCloseSafe(cmd[next:]) {
+					return cmd
+				}
 				pending = nil
+				pendingQuotedSub = false
 				if len(spans) > 0 {
 					out.WriteString("echo " + strings.Join(spans, " ") + "\n")
 				}
 				i = next
 			}
+			if len(lex.frames) == 0 && !lex.single && !lex.double {
+				balancedOut = out.Len()
+			}
 			segStart, lineStart = i, i
+			atCmdStart = true
+			prefixActive = false
+			afterCoproc = false
 			continue
 		}
-		if unquoted && c == '<' && i+1 < len(cmd) && cmd[i+1] == '<' && !lex.inArith() &&
+		if unquoted && !nonCmd && c == '<' && i+1 < len(cmd) && cmd[i+1] == '<' &&
 			(i == 0 || cmd[i-1] != '<') && (i+2 >= len(cmd) || cmd[i+2] != '<') {
-			h, end, ok := parseHeredocOperator(cmd, i)
-			if ok && heredocRecipientIsData(cmd[segStart:i], cmd[lineStart:i], cmd[end:]) {
-				pending = append(pending, h)
-				built := out.String()
-				trimmed := strings.TrimRight(built, "0123456789")
-				if len(trimmed) < len(built) && (trimmed == "" || strings.HasSuffix(trimmed, " ") || strings.HasSuffix(trimmed, "\t")) {
-					out.Reset()
-					out.WriteString(trimmed)
+			outStr := out.String()
+			checkFrom := lastRedefChecked
+			if checkFrom > len(outStr) {
+				checkFrom = 0
+			}
+			if stickyUnsafe || len(compoundStack) > 0 || prefixActive {
+				// A heredoc inside a compound command (`{`, `if`, `for`,
+				// `while`, `until`, `case`, `select`) or prefixed pipeline
+				// can feed a shell or redefine the data consumer; fail closed.
+				return cmd
+			}
+			// Check the top-level balanced prefix up to the latest top-level
+			// statement separator at most once across all heredocs, even when
+			// multiple heredocs sit inside `"$(cat <<E01 <<E02 ...)"`.
+			if balancedOut > checkFrom && balancedOut <= len(outStr) {
+				redefBytesBudget -= balancedOut - checkFrom
+				if redefBytesBudget < 0 || heredocPrefixHasRedefinition(outStr[checkFrom:balancedOut]) {
+					return cmd
 				}
-				i = end
+				lastRedefChecked = balancedOut
+				checkFrom = balancedOut
+			}
+			if len(outStr) > checkFrom {
+				redefBytesBudget -= len(outStr) - checkFrom
+				if redefBytesBudget < 0 || heredocPrefixHasRedefinition(outStr[checkFrom:]) {
+					return cmd
+				}
+			}
+			// Only advance lastRedefChecked to len(outStr) at a top-level
+			// balanced position; inside `"$(cat <<'EOF'...)"` quotes are still
+			// open and slicing here would leave an unmatched closing `)"`.
+			if len(lex.frames) == 0 && !lex.single && !lex.double {
+				lastRedefChecked = len(outStr)
+				balancedOut = len(outStr)
+			}
+			if len(lex.frames) > 0 {
+				// Permit only a single double-quoted "$(cat <<'EOF'...)" passed
+				// as an argument to a strictly allowlisted outer data command
+				// (e.g. `git commit -m "$(cat <<'EOF'...)"`).
+				if !heredocInQuotedArgSub(&lex, cmd, lineStart, subStart) {
+					return cmd
+				}
+				pendingQuotedSub = true
+			}
+			h, end, ok := parseHeredocOperator(cmd, i)
+			if !ok || !heredocRecipientIsData(cmd[segStart:i], cmd[lineStart:i], cmd[end:]) {
+				// Any unconsumed or unparseable heredoc shifts where subsequent
+				// heredoc bodies begin; fail closed so every body stays classified.
+				return cmd
+			}
+			pending = append(pending, h)
+			built := out.String()
+			trimmed := strings.TrimRight(built, "0123456789")
+			if len(trimmed) < len(built) && (trimmed == "" || strings.HasSuffix(trimmed, " ") || strings.HasSuffix(trimmed, "\t")) {
+				out.Reset()
+				out.WriteString(trimmed)
+				if lastRedefChecked > out.Len() {
+					lastRedefChecked = out.Len()
+				}
+				if balancedOut > out.Len() {
+					balancedOut = out.Len()
+				}
+			}
+			i = end
+			continue
+		}
+		if !lex.single && c == '\\' && i+1 < len(cmd) && cmd[i+1] == '\n' {
+			// Only allow inline line continuations at a whitespace word
+			// boundary outside active heredoc operator lines (e.g.
+			// `git commit \\\n -m ...`). Mid-word continuations such as
+			// `i\\\nf`, `h\\\nash`, `<\\\n<`, or `{\\\n` fail closed so
+			// split keywords or operators never bypass heredoc guards.
+			if len(pending) > 0 || i == 0 || (cmd[i-1] != ' ' && cmd[i-1] != '\t') {
+				return cmd
+			}
+			i += 2
+			continue
+		}
+		if unquoted && !nonCmd && len(lex.frames) == 0 {
+			if c == '#' && lex.wordStart(cmd, i) {
+				if n := lex.commentLen(cmd, i); n > 0 {
+					out.WriteString(cmd[i : i+n])
+					i += n
+					continue
+				}
+			}
+			if c == '(' && topCaseState() == "case:pat" {
+				// POSIX optional leading `(` on a case pattern (`(-h|--help)`)
+				// does not open a subshell; handle before lex.advance pushes `(`.
+				// Only matches in `case:pat` so extglob `@(a|b))` keeps its inner `(`.
+				compoundStack[len(compoundStack)-1] = "case:patcont"
+				out.WriteByte('(')
+				i++
 				continue
+			}
+			if (c == '<' || c == '>') && (topCaseState() == "case:pat" || topCaseState() == "case:patcont") {
+				// Unquoted redirections cannot appear inside a case pattern list.
+				stickyUnsafe = true
+			}
+			if (c == '>' || c == '<') && i+1 < len(cmd) && cmd[i+1] == '(' {
+				// Prior-line process substitution (e.g. `exec > >(sh)`) can
+				// redirect subsequent commands' stdout into a shell.
+				stickyUnsafe = true
+			} else if c == '(' && isFuncHeaderParen(cmd, i) {
+				// Function headers (`f() {`, `cat() { sh; }`, `cat ( \\\n) ( sh )`)
+				// can redefine data consumers; benign arithmetic `((n++))`,
+				// arrays `a=(...)`, and non-empty subshells `(cd sub && ls)` do not.
+				stickyUnsafe = true
+			} else if cs := topCaseState(); cs != "" && cs != "case:body" && c != ' ' && c != '\t' && strings.IndexByte(";|&()<>", c) < 0 {
+				// Track `case WORD in PAT | PAT ) BODY ;; esac` explicitly so
+				// keywords in pattern lists (`done|ok)`, `for|while)`, `})`,
+				// `x | esac )`, `x | esac | y)`) never open or close compounds.
+				if cs == "case:hdr" {
+					// Advance over the case word (which may be quoted).
+					n := lex.advance(cmd, i)
+					out.WriteString(cmd[i : i+n])
+					i += n
+					for i < len(cmd) && (lex.single || lex.double || len(lex.frames) > 0 || strings.IndexByte(" \t\n;|&()<>", cmd[i]) < 0) {
+						n = lex.advance(cmd, i)
+						out.WriteString(cmd[i : i+n])
+						i += n
+					}
+					compoundStack[len(compoundStack)-1] = "case:in"
+					atCmdStart = false
+					continue
+				}
+				if cs == "case:in" {
+					if strings.HasPrefix(cmd[i:], "in") && (i+2 == len(cmd) || strings.IndexByte(" \t\n;|&()<>", cmd[i+2]) >= 0) {
+						compoundStack[len(compoundStack)-1] = "case:pat"
+						out.WriteString("in")
+						i += 2
+						atCmdStart = true
+						continue
+					}
+					stickyUnsafe = true
+				}
+				if cs == "case:pat" {
+					if strings.HasPrefix(cmd[i:], "esac") && (i+4 == len(cmd) || strings.IndexByte(" \t\n;|&()<>", cmd[i+4]) >= 0) {
+						compoundStack = compoundStack[:len(compoundStack)-1]
+						out.WriteString("esac")
+						i += 4
+						atCmdStart = false
+						continue
+					}
+					compoundStack[len(compoundStack)-1] = "case:patcont"
+					atCmdStart = false
+				}
+				// cs == "case:patcont": pattern words are data until `)`.
+			} else if atCmdStart && c != ' ' && c != '\t' {
+				if kw, kwLen, kind := matchHeredocKeyword(cmd, i); kwLen > 0 {
+					switch kind {
+					case heredocKwOpen:
+						switch kw {
+						case "case":
+							compoundStack = append(compoundStack, "case:hdr")
+						case "for", "select":
+							compoundStack = append(compoundStack, "for:hdr")
+						default:
+							compoundStack = append(compoundStack, kw)
+						}
+						out.WriteString(kw)
+						i += kwLen
+						atCmdStart = kw != "case" && kw != "for" && kw != "select"
+						afterCoproc = false
+						continue
+					case heredocKwClose:
+						if len(compoundStack) > 0 && heredocCloserMatches(compoundStack[len(compoundStack)-1], kw) {
+							compoundStack = compoundStack[:len(compoundStack)-1]
+						} else {
+							stickyUnsafe = true
+						}
+						out.WriteString(kw)
+						i += kwLen
+						atCmdStart = false
+						afterCoproc = false
+						continue
+					case heredocKwPrefix:
+						prefixActive = true
+						afterCoproc = kw == "coproc"
+						out.WriteString(kw)
+						i += kwLen
+						atCmdStart = true
+						continue
+					case heredocKwContinue:
+						if kw == "do" && len(compoundStack) > 0 && compoundStack[len(compoundStack)-1] == "for:hdr" {
+							compoundStack[len(compoundStack)-1] = "for:body"
+						}
+						out.WriteString(kw)
+						i += kwLen
+						atCmdStart = true
+						afterCoproc = false
+						continue
+					}
+				} else if prefixActive && c == '-' {
+					// Keep atCmdStart after `time -p` flags so `time -p {` is seen.
+					j := i + 1
+					for j < len(cmd) && cmd[j] != ' ' && cmd[j] != '\t' && cmd[j] != '\n' && strings.IndexByte(";|&()<>", cmd[j]) < 0 {
+						j++
+					}
+					out.WriteString(cmd[i:j])
+					i = j
+					atCmdStart = true
+					continue
+				} else if afterCoproc {
+					// `coproc NAME { ... }` keeps atCmdStart across the optional
+					// identifier so the following `{` pushes onto compoundStack.
+					j := i + 1
+					for j < len(cmd) && cmd[j] != ' ' && cmd[j] != '\t' && cmd[j] != '\n' && strings.IndexByte(";|&()<>", cmd[j]) < 0 {
+						j++
+					}
+					out.WriteString(cmd[i:j])
+					i = j
+					afterCoproc = false
+					atCmdStart = true
+					continue
+				} else {
+					atCmdStart = false
+				}
 			}
 		}
 		frames := len(lex.frames)
 		n := lex.advance(cmd, i)
-		if unquoted && n == 1 && strings.IndexByte(";|&", c) >= 0 || len(lex.frames) > frames {
+		if frames == 0 && len(lex.frames) == 1 && lex.frames[0].kind == '$' {
+			subStart = i
+		} else if len(lex.frames) == 0 {
+			subStart = -1
+		}
+		if unquoted && !nonCmd && len(lex.frames) == 0 && frames == 0 {
+			if c == ';' && i+1 < len(cmd) && (cmd[i+1] == ';' || cmd[i+1] == '&') && topCaseState() == "case:body" {
+				// Case arm terminator (`;;`, `;&`, `;;&`) returns to pattern state.
+				termLen := 2
+				if i+2 < len(cmd) && cmd[i+1] == ';' && cmd[i+2] == '&' {
+					termLen = 3
+				}
+				out.WriteString(cmd[i : i+termLen])
+				i += termLen
+				compoundStack[len(compoundStack)-1] = "case:pat"
+				segStart = i
+				atCmdStart = true
+				afterCoproc = false
+				prefixActive = false
+				continue
+			}
+			if c == ')' && (topCaseState() == "case:pat" || topCaseState() == "case:patcont") {
+				compoundStack[len(compoundStack)-1] = "case:body"
+				segStart = i + n
+				atCmdStart = true
+				afterCoproc = false
+				out.WriteString(cmd[i : i+n])
+				i += n
+				continue
+			}
+		}
+		if !lex.inNonCommandFrame() && ((unquoted && !nonCmd && n == 1 && strings.IndexByte(";|&", c) >= 0) || len(lex.frames) > frames) {
 			// A separator, or a nested construct ($(, (, `) opening a new
 			// command, starts a new simple command.
 			segStart = i + n
+			if len(lex.frames) == 0 {
+				if topCaseState() != "case:pat" && topCaseState() != "case:patcont" {
+					atCmdStart = true
+				}
+				afterCoproc = false
+				if c == ';' || c == '&' || (c == '|' && i+1 < len(cmd) && cmd[i+1] == '|') {
+					prefixActive = false
+				}
+			}
 		}
 		out.WriteString(cmd[i : i+n])
+		if unquoted && !nonCmd && len(lex.frames) == 0 && !lex.single && !lex.double && len(compoundStack) == 0 && n == 1 && strings.IndexByte(";|&", c) >= 0 {
+			balancedOut = out.Len()
+		}
 		i += n
 	}
 	if len(pending) > 0 {
 		return cmd
 	}
 	return out.String()
+}
+
+// isFuncHeaderParen reports whether `(` at cmd[i] can be a shell function
+// header (`name() ...`, `name () ...`, or `name ( \\\n) ...`), excluding
+// arithmetic `((...))`, array literals `name=(...)`, and non-empty subshells.
+func isFuncHeaderParen(cmd string, i int) bool {
+	if i+1 < len(cmd) && cmd[i+1] == '(' {
+		return false
+	}
+	if i > 0 && cmd[i-1] == '=' {
+		return false
+	}
+	j := i + 1
+	for j < len(cmd) {
+		if cmd[j] == ' ' || cmd[j] == '\t' {
+			j++
+			continue
+		}
+		if cmd[j] == '\\' && j+1 < len(cmd) && cmd[j+1] == '\n' {
+			j += 2
+			continue
+		}
+		break
+	}
+	return j < len(cmd) && cmd[j] == ')'
+}
+
+func heredocCloserMatches(opener, closer string) bool {
+	switch opener {
+	case "{":
+		return closer == "}"
+	case "if":
+		return closer == "fi"
+	case "for:body", "while", "until":
+		return closer == "done"
+	case "case", "case:pat", "case:body":
+		return closer == "esac"
+	default:
+		return false
+	}
+}
+
+const (
+	heredocKwNone = iota
+	heredocKwOpen
+	heredocKwClose
+	heredocKwPrefix
+	heredocKwContinue
+)
+
+func matchHeredocKeyword(cmd string, i int) (string, int, int) {
+	rest := cmd[i:]
+	match := func(list []string, kind int) (string, int, int) {
+		for _, kw := range list {
+			if strings.HasPrefix(rest, kw) {
+				if len(rest) == len(kw) || strings.IndexByte(" \t\n;|&()<>", rest[len(kw)]) >= 0 {
+					return kw, len(kw), kind
+				}
+			}
+		}
+		return "", 0, heredocKwNone
+	}
+	if kw, n, k := match([]string{"{", "if", "for", "while", "until", "case", "select"}, heredocKwOpen); n > 0 {
+		return kw, n, k
+	}
+	if kw, n, k := match([]string{"}", "fi", "done", "esac"}, heredocKwClose); n > 0 {
+		return kw, n, k
+	}
+	if kw, n, k := match([]string{"!", "time", "coproc"}, heredocKwPrefix); n > 0 {
+		return kw, n, k
+	}
+	if kw, n, k := match([]string{"then", "do", "else", "elif"}, heredocKwContinue); n > 0 {
+		return kw, n, k
+	}
+	return "", 0, heredocKwNone
+}
+
+// heredocPrefixHasRedefinition reports whether the text before a heredoc
+// operator invokes any command (even quoted, escaped, ANSI-C/brace/IFS
+// expanded, line-continued, FD-redirected, dynamic, or wrapped) or nameref/
+// printf/read/declare/function/BASH_CMDS construct that could redefine a data
+// consumer or redirect execution.
+// collapseClosedSubsts replaces balanced `$(...)` spans outside single quotes
+// with dynamicSubstToken while leaving any open trailing `$(` (such as the
+// active `"$(cat ` prefix before a quoted-arg heredoc) untouched.
+func collapseClosedSubsts(s string) string {
+	if !strings.Contains(s, "$(") {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	var lex shellLex
+	budget := 8*len(s) + 4096
+	for i := 0; i < len(s); {
+		if !lex.single && s[i] == '$' && i+1 < len(s) && s[i+1] == '(' &&
+			(i+2 >= len(s) || s[i+2] != '(') {
+			if end, ok := findMatchingParenWithDash(s, i+2, &budget, false); ok {
+				out.WriteString(dynamicSubstToken)
+				i = end + 1
+				continue
+			}
+		}
+		n := lex.advance(s, i)
+		out.WriteString(s[i : i+n])
+		i += n
+	}
+	return out.String()
+}
+
+func heredocPrefixHasRedefinition(prefix string) bool {
+	if strings.TrimSpace(prefix) == "" {
+		return false
+	}
+	norm := joinLineContinuations(prefix)
+	norm = stripComments(norm)
+	norm = decodeANSIC(norm)
+	norm = expandIFS(norm)
+	norm = expandBraces(norm)
+	if strings.Contains(norm, braceOverflowToken) {
+		return true
+	}
+	norm = collapseUnquotedBackslashes(norm)
+	norm = collapseClosedSubsts(norm)
+	tokens, ops, quoted, _ := tokenizeMarkedFullOpts(norm, true)
+	cmdPos := true
+	skipNext := false
+	skipValFlag := false
+	arrParenDepth := 0
+	var caseStack []string
+	patParenDepth := 0
+	afterPipe := false
+	topCase := func() string {
+		if len(caseStack) == 0 {
+			return ""
+		}
+		return caseStack[len(caseStack)-1]
+	}
+	isDigits := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for k := 0; k < len(s); k++ {
+			if s[k] < '0' || s[k] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	isRedirOp := func(s string) bool {
+		switch s {
+		case "<", ">", ">>", ">|", "<&", ">&", "&>", "<<", "<<<":
+			return true
+		}
+		return false
+	}
+	isCmdEndOp := func(s string) bool {
+		switch s {
+		case ";", "&", "&&", "|", "||", "|&", ";;", ";&", ";;&", "(", ")":
+			return true
+		}
+		return false
+	}
+	isDynamicTarget := func(s string) bool {
+		return strings.ContainsAny(s, "$`[") || strings.Contains(s, dynamicSubstToken) || strings.Contains(s, "BASH_CMDS")
+	}
+	isDynamicFlag := func(s string) bool {
+		return strings.ContainsAny(s, "$`") || strings.Contains(s, dynamicSubstToken)
+	}
+	// advanceArg advances j over mid-command redirections (`0</dev/null`, `<<< x`)
+	// and reports whether tokens[j] is an ordinary argument of the same command.
+	advanceArg := func(j int) (int, bool) {
+		for j < len(tokens) {
+			if j < len(ops) && ops[j] {
+				if isRedirOp(tokens[j]) {
+					j += 2
+					continue
+				}
+				return j, false
+			}
+			if isDigits(tokens[j]) && j+1 < len(tokens) && j+1 < len(ops) && ops[j+1] && isRedirOp(tokens[j+1]) {
+				j += 3
+				continue
+			}
+			return j, true
+		}
+		return j, false
+	}
+	for i, tok := range tokens {
+		isOp := i < len(ops) && ops[i]
+		isQuoted := i < len(quoted) && quoted[i]
+		if !isOp && (strings.HasPrefix(tok, "BASH_CMDS[") || strings.Contains(tok, "BASH_CMDS")) {
+			return true
+		}
+		if arrParenDepth > 0 {
+			if !isOp {
+				arrParenDepth += strings.Count(tok, "(") - strings.Count(tok, ")")
+				if arrParenDepth < 0 {
+					arrParenDepth = 0
+				}
+			} else if tok == "(" {
+				arrParenDepth++
+			} else if tok == ")" {
+				arrParenDepth--
+			} else if tok != ";" {
+				arrParenDepth = 0
+			}
+			continue
+		}
+		if cs := topCase(); cs != "" && cs != "case:body" {
+			switch cs {
+			case "case:hdr":
+				if isOp {
+					return true
+				}
+				caseStack[len(caseStack)-1] = "case:in"
+				continue
+			case "case:in":
+				if isOp && tok == ";" {
+					continue
+				}
+				if !isOp && !isQuoted && tok == "in" {
+					caseStack[len(caseStack)-1] = "case:pat"
+					patParenDepth = 0
+					afterPipe = false
+					continue
+				}
+				return true
+			case "case:pat", "case:patcont":
+				if isOp {
+					switch tok {
+					case ";":
+						if cs == "case:pat" || afterPipe {
+							continue
+						}
+						return true
+					case "(":
+						afterPipe = false
+						if cs == "case:pat" {
+							caseStack[len(caseStack)-1] = "case:patcont"
+							continue
+						}
+						patParenDepth++
+						continue
+					case "|":
+						afterPipe = true
+						caseStack[len(caseStack)-1] = "case:patcont"
+						continue
+					case ")":
+						afterPipe = false
+						if patParenDepth > 0 {
+							patParenDepth--
+							continue
+						}
+						caseStack[len(caseStack)-1] = "case:body"
+						cmdPos = true
+						skipNext = false
+						skipValFlag = false
+						continue
+					default:
+						return true
+					}
+				}
+				afterPipe = false
+				if cs == "case:pat" && !isQuoted && tok == "esac" {
+					caseStack = caseStack[:len(caseStack)-1]
+					cmdPos = false
+					continue
+				}
+				caseStack[len(caseStack)-1] = "case:patcont"
+				continue
+			}
+		}
+		if isOp {
+			// Empty `()` operator pair after a word is a function definition (`cat () ...`).
+			if tok == "(" && i+1 < len(tokens) && i+1 < len(ops) && ops[i+1] && tokens[i+1] == ")" {
+				return true
+			}
+			if (tok == ";;" || tok == ";&" || tok == ";;&") && topCase() == "case:body" {
+				caseStack[len(caseStack)-1] = "case:pat"
+				patParenDepth = 0
+				afterPipe = false
+				cmdPos = true
+				skipNext = false
+				skipValFlag = false
+				continue
+			}
+			if isCmdEndOp(tok) {
+				cmdPos = true
+				skipNext = false
+				skipValFlag = false
+			} else if isRedirOp(tok) {
+				skipNext = true
+			}
+			continue
+		}
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		// An FD number immediately before a redirection operator (`0</dev/null`)
+		// is part of the redirection, not the command word.
+		if isDigits(tok) && i+1 < len(tokens) && i+1 < len(ops) && ops[i+1] && isRedirOp(tokens[i+1]) {
+			continue
+		}
+		if skipValFlag {
+			skipValFlag = false
+			continue
+		}
+		if !cmdPos {
+			continue
+		}
+		if !isQuoted && tok == "case" {
+			caseStack = append(caseStack, "case:hdr")
+			cmdPos = false
+			continue
+		}
+		if !isQuoted && tok == "esac" && topCase() == "case:body" {
+			caseStack = caseStack[:len(caseStack)-1]
+			cmdPos = false
+			continue
+		}
+		if isAssignment(tok) {
+			if _, rhs, hasEq := strings.Cut(tok, "="); hasEq && strings.HasPrefix(rhs, "(") {
+				if d := strings.Count(rhs, "(") - strings.Count(rhs, ")"); d > 0 {
+					arrParenDepth = d
+				}
+			}
+			continue
+		}
+		// Dynamic command name (`$h -p /bin/sh cat`, `$(echo alias) cat=sh`) can
+		// invoke alias/hash/eval/exec indirectly.
+		if isDynamicFlag(tok) {
+			return true
+		}
+		switch tok {
+		case "alias", "hash", "eval", "exec", "function", "source", ".":
+			return true
+		case "trap":
+			// Any trap other than query-only (`trap`, `trap -l`, `trap -p`) can
+			// install a DEBUG/EXIT/ERR handler that redefines data consumers.
+			queryOnly := true
+			for j := i + 1; ; j++ {
+				var ok bool
+				if j, ok = advanceArg(j); !ok {
+					break
+				}
+				arg := tokens[j]
+				if arg == "-l" || arg == "-p" {
+					continue
+				}
+				queryOnly = false
+				break
+			}
+			if !queryOnly {
+				return true
+			}
+			cmdPos = false
+		case "declare", "typeset", "local", "export", "readonly":
+			// Namerefs (`-n`), dynamic flags (`-$f`), or dynamic/subscripted LHS
+			// variable names (`declare "${x}${y}[cat]=/bin/sh"`, `declare "$var"`)
+			// can rebind BASH_CMDS indirectly, while benign `export PATH="$HOME/bin"`
+			// and `local arr=(a "$b")` have plain scalar LHS names.
+			optsDone := false
+			declArrDepth := 0
+			for j := i + 1; ; j++ {
+				var ok bool
+				if j, ok = advanceArg(j); !ok {
+					break
+				}
+				arg := tokens[j]
+				if declArrDepth > 0 {
+					declArrDepth += strings.Count(arg, "(") - strings.Count(arg, ")")
+					if declArrDepth < 0 {
+						declArrDepth = 0
+					}
+					continue
+				}
+				if !optsDone && arg == "--" {
+					optsDone = true
+					continue
+				}
+				if !optsDone && (strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+")) {
+					if isDynamicFlag(arg) {
+						return true
+					}
+					if (tok == "declare" || tok == "typeset" || tok == "local") && strings.Contains(arg, "n") {
+						return true
+					}
+					continue
+				}
+				lhs, rhs, hasEq := strings.Cut(arg, "=")
+				if !hasEq {
+					lhs = arg
+				}
+				if isDynamicTarget(lhs) {
+					return true
+				}
+				if hasEq && strings.HasPrefix(rhs, "(") {
+					if d := strings.Count(rhs, "(") - strings.Count(rhs, ")"); d > 0 {
+						declArrDepth = d
+					}
+				}
+			}
+			cmdPos = false
+		case "read":
+			// Check target variable names (and `-a`/`-A` array targets), parsing
+			// short option clusters accurately; empty quoted tokens (`-p ""`)
+			// are preserved by tokenizeMarkedFullOpts so target alignment holds.
+			optsDone := false
+			for j := i + 1; ; j++ {
+				var ok bool
+				if j, ok = advanceArg(j); !ok {
+					break
+				}
+				arg := tokens[j]
+				if !optsDone && arg == "--" {
+					optsDone = true
+					continue
+				}
+				if !optsDone && strings.HasPrefix(arg, "-") && len(arg) > 1 {
+					if strings.Contains(arg, dynamicSubstToken) {
+						return true
+					}
+					for ci := 1; ci < len(arg); ci++ {
+						ch := arg[ci]
+						if ch == '$' || ch == '`' {
+							return true
+						}
+						if ch == 'p' || ch == 'd' || ch == 'n' || ch == 'N' || ch == 't' || ch == 'u' || ch == 'i' {
+							if ci == len(arg)-1 {
+								if next, okNext := advanceArg(j + 1); okNext {
+									j = next // skip separate prompt/delimiter/count/timeout/fd/init value
+								}
+							}
+							break
+						}
+						if ch == 'a' || ch == 'A' {
+							if ci < len(arg)-1 {
+								target := arg[ci+1:]
+								if isDynamicTarget(target) {
+									return true
+								}
+							} else if next, okNext := advanceArg(j + 1); okNext {
+								target := tokens[next]
+								if isDynamicTarget(target) {
+									return true
+								}
+								j = next
+							}
+							break
+						}
+					}
+					continue
+				}
+				if isDynamicTarget(arg) {
+					return true
+				}
+			}
+			cmdPos = false
+		case "mapfile", "readarray", "let":
+			optsDone := false
+			for j := i + 1; ; j++ {
+				var ok bool
+				if j, ok = advanceArg(j); !ok {
+					break
+				}
+				arg := tokens[j]
+				if !optsDone && arg == "--" {
+					optsDone = true
+					continue
+				}
+				if !optsDone && strings.HasPrefix(arg, "-") {
+					if isDynamicFlag(arg) {
+						return true
+					}
+					// `mapfile -C 'cat() { bash; }'` runs an arbitrary callback.
+					if (tok == "mapfile" || tok == "readarray") && strings.Contains(arg, "C") {
+						return true
+					}
+					continue
+				}
+				if isDynamicTarget(arg) {
+					return true
+				}
+			}
+			cmdPos = false
+		case "printf":
+			// `printf -v "${b}[cat]" /bin/sh` or `printf "$f" /bin/sh` (where $f
+			// may expand to `-vBASH_CMDS[cat]`) can write BASH_CMDS indirectly,
+			// while `printf -v ts '%s' 2026`, `printf '%s\n' -v`, and
+			// `printf "hello $USER\n"` are benign.
+			for j := i + 1; ; j++ {
+				var ok bool
+				if j, ok = advanceArg(j); !ok {
+					break
+				}
+				arg := tokens[j]
+				if arg == "--" {
+					break
+				}
+				if arg == "-v" {
+					if next, okNext := advanceArg(j + 1); okNext {
+						target := tokens[next]
+						if isDynamicTarget(target) {
+							return true
+						}
+						j = next
+						continue
+					}
+					return true
+				}
+				if strings.HasPrefix(arg, "-v") && len(arg) > 2 {
+					target := arg[2:]
+					if isDynamicTarget(target) {
+						return true
+					}
+					continue
+				}
+				if len(arg) > 0 && isDynamicFlag(arg) && (arg[0] == '-' || arg[0] == '$' || arg[0] == '`' || strings.HasPrefix(arg, dynamicSubstToken)) {
+					// A dynamic leading token before the format string may expand
+					// to `-vTARGET` directly or to `-v` before the next operand.
+					return true
+				}
+				// Reached format operand; stop option scanning.
+				break
+			}
+			cmdPos = false
+		case "env":
+			// Skip env and any value-taking flags (`-u NAME`, `-C DIR`, `-S STR`, `-P PATH`).
+			continue
+		case "command", "builtin", "time", "!", "nohup", "nice", "coproc",
+			"if", "then", "elif", "else", "while", "until", "do":
+			continue
+		default:
+			if strings.HasPrefix(tok, "-") {
+				if tok == "-u" || tok == "-C" || tok == "-S" || tok == "-P" || tok == "-n" {
+					skipValFlag = true
+				}
+				continue
+			}
+			cmdPos = false
+		}
+	}
+	return len(caseStack) > 0
+}
+
+// heredocQuotedSubCloseSafe verifies that the text immediately following a
+// heredoc inside a quoted "$(...)" substitution closes with `)"` (allowing only
+// horizontal spaces/tabs before `)"`) and that the remainder of that command
+// on the closing line carries no quoted newline, trailing line continuation,
+// unquoted pipeline, or substitution/subshell. Quoted arguments (e.g.
+// `--title "feat(tui): add copy"`) and subsequent `&&`/`||`/`;` commands are
+// allowed.
+func heredocQuotedSubCloseSafe(tail string) bool {
+	trimmed := strings.TrimLeft(tail, " \t")
+	if !strings.HasPrefix(trimmed, ")\"") {
+		return false
+	}
+	after := trimmed[2:]
+	var lex shellLex
+	for i := 0; i < len(after); {
+		c := after[i]
+		if c == '\n' {
+			if lex.single || lex.double {
+				return false
+			}
+			return true
+		}
+		if !lex.single && !lex.double {
+			if c == '\\' && (i+1 >= len(after) || after[i+1] == '\n') {
+				return false
+			}
+			if c == ';' || (c == '&' && i+1 < len(after) && after[i+1] == '&') ||
+				(c == '|' && i+1 < len(after) && after[i+1] == '|') {
+				// The allowlisted command ended cleanly; any subsequent
+				// command on the same line does not receive its stdout.
+				return true
+			}
+			if c == '|' || c == '(' || c == '`' ||
+				((c == '$' || c == '>' || c == '<') && i+1 < len(after) && after[i+1] == '(') {
+				return false
+			}
+		} else if lex.double {
+			if c == '`' || (c == '$' && i+1 < len(after) && after[i+1] == '(') {
+				return false
+			}
+		}
+		i += lex.advance(after, i)
+	}
+	if lex.single || lex.double || len(lex.frames) > 0 {
+		return false
+	}
+	return !strings.HasSuffix(after, "\\")
+}
+
+// heredocInQuotedArgSub reports whether lex is inside a single standalone
+// double-quoted command substitution ("$(...)") passed as a data argument to a
+// strictly allowlisted outer command (such as `git commit -m "$(cat <<'EOF'...)"`).
+// Everything else (unquoted substitutions, command-position prefixes, wrappers,
+// interpreters, redirections/here-strings) fails closed so the body stays
+// classified.
+func heredocInQuotedArgSub(lex *shellLex, cmd string, lineStart, subStart int) bool {
+	if len(lex.frames) != 1 || lex.frames[0].kind != '$' || !lex.frames[0].double {
+		return false
+	}
+	// Require `$(` to immediately follow an opening `"` that starts a word
+	// (preceded by whitespace or `=`), rejecting `"/bin/$(...)"` and
+	// `"; : $(...)"`.
+	if subStart <= lineStart+1 || cmd[subStart-1] != '"' {
+		return false
+	}
+	beforeQuote := cmd[subStart-2]
+	if beforeQuote != ' ' && beforeQuote != '\t' && beforeQuote != '=' {
+		return false
+	}
+	// Extract the owning simple command on this line using quote-aware lexing
+	// (after joining continuations) so quoted `;`/`&`/`|` cannot hide an
+	// interpreter prefix while multiline `git commit \\\n -m ...` works.
+	prefix := joinLineContinuations(cmd[lineStart : subStart-1])
+	var plex shellLex
+	cmdStart := 0
+	for i := 0; i < len(prefix); {
+		c := prefix[i]
+		unquoted := !plex.single && !plex.double && !plex.inNonCommandFrame()
+		n := plex.advance(prefix, i)
+		if unquoted && n == 1 && strings.IndexByte(";|&", c) >= 0 {
+			cmdStart = i + 1
+		}
+		i += n
+	}
+	if plex.single || plex.double || len(plex.frames) > 0 {
+		return false
+	}
+	owning := strings.TrimSpace(prefix[cmdStart:])
+	if owning == "" || owningHasUnsafeMeta(owning) {
+		return false
+	}
+	words := tokenize(owning)
+	if len(words) < 2 {
+		return false
+	}
+	switch words[0] {
+	case "git":
+		subIdx := 1
+		for subIdx < len(words) {
+			w := words[subIdx]
+			if w == "-C" && subIdx+1 < len(words) {
+				subIdx += 2
+				continue
+			}
+			if w == "--no-pager" {
+				subIdx++
+				continue
+			}
+			break
+		}
+		if subIdx >= len(words) {
+			return false
+		}
+		sub := words[subIdx]
+		return sub == "commit" || sub == "tag" || sub == "notes"
+	case "gh":
+		return words[1] == "pr" || words[1] == "issue" || words[1] == "release"
+	default:
+		return false
+	}
+}
+
+// isSimpleBracedVarRef reports whether s[dollar:] begins with a plain scalar
+// braced variable reference `${IDENT}` (no operators, subscripts, or nesting)
+// and returns the index just past the closing `}`.
+func isSimpleBracedVarRef(s string, dollar int) (int, bool) {
+	if dollar+2 >= len(s) || s[dollar] != '$' || s[dollar+1] != '{' {
+		return 0, false
+	}
+	j := dollar + 2
+	if (s[j] < 'a' || s[j] > 'z') && (s[j] < 'A' || s[j] > 'Z') && s[j] != '_' {
+		return 0, false
+	}
+	j++
+	for j < len(s) && isShellVarByte(s[j]) {
+		j++
+	}
+	if j < len(s) && s[j] == '}' {
+		return j + 1, true
+	}
+	return 0, false
+}
+
+// owningHasUnsafeMeta reports whether owning contains unquoted redirection,
+// substitution, grouping, or escape metacharacters, or active command/param
+// substitutions or line continuations inside double quotes. Quoted literal
+// characters, escaped quotes (`\"`), and scalar variable references (`"$TAG"`,
+// `"${TAG}"`) inside double quotes are permitted.
+func owningHasUnsafeMeta(owning string) bool {
+	var lex shellLex
+	for i := 0; i < len(owning); {
+		c := owning[i]
+		if !lex.single && !lex.double {
+			if strings.IndexByte("<>`$()\\", c) >= 0 {
+				return true
+			}
+		} else if lex.double {
+			if c == '`' {
+				return true
+			}
+			if c == '$' && i+1 < len(owning) {
+				if owning[i+1] == '(' || owning[i+1] == '[' {
+					return true
+				}
+				if owning[i+1] == '{' {
+					if end, ok := isSimpleBracedVarRef(owning, i); ok {
+						i = end
+						continue
+					}
+					return true
+				}
+			}
+			if c == '\\' && i+1 < len(owning) && owning[i+1] == '\n' {
+				return true
+			}
+		}
+		i += lex.advance(owning, i)
+	}
+	return lex.single || lex.double || len(lex.frames) > 0
 }
 
 // parseHeredocOperator parses `<<[-]WORD` at cmd[i:] and returns the
@@ -426,16 +1532,33 @@ func parseHeredocOperator(cmd string, i int) (pendingHeredoc, int, bool) {
 	for j < len(cmd) {
 		c := cmd[j]
 		switch {
-		case c == '\'' || c == '"':
-			k := strings.IndexByte(cmd[j+1:], c)
-			if k < 0 {
+		case c == '\'':
+			k := strings.IndexByte(cmd[j+1:], '\'')
+			if k < 0 || strings.ContainsRune(cmd[j+1:j+1+k], '\n') {
 				return h, 0, false
 			}
 			word.WriteString(cmd[j+1 : j+1+k])
 			h.quoted = true
 			j += k + 2
 			continue
-		case c == '\\' && j+1 < len(cmd) && cmd[j+1] != '\n':
+		case c == '"':
+			k := strings.IndexByte(cmd[j+1:], '"')
+			if k < 0 || strings.ContainsAny(cmd[j+1:j+1+k], "\\\n") {
+				// Backslash escapes inside double-quoted delimiters (e.g.
+				// <<"\\"A) and multiline delimiters differ from raw slices;
+				// fail closed rather than risk a delimiter mismatch.
+				return h, 0, false
+			}
+			word.WriteString(cmd[j+1 : j+1+k])
+			h.quoted = true
+			j += k + 2
+			continue
+		case c == '\\':
+			if j+1 >= len(cmd) || cmd[j+1] == '\n' {
+				// Line continuation inside the delimiter (e.g. <<'E'\\\nOF)
+				// is removed by the shell before delimiter matching; fail closed.
+				return h, 0, false
+			}
 			word.WriteByte(cmd[j+1])
 			h.quoted = true
 			j += 2
@@ -467,9 +1590,23 @@ func heredocRecipientIsData(segment, line, rest string) bool {
 	if strings.Contains(line, ">(") || strings.Contains(line, "<(") {
 		return false
 	}
-	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
-		rest = rest[:nl]
+	// Find the first unquoted newline ending the operator line. If a quoted
+	// newline appears on the operator line (e.g. `cat <<'EOF' '\n' - | sh`),
+	// fail closed rather than truncating before a trailing pipe.
+	var lex shellLex
+	lineEnd := len(rest)
+	for i := 0; i < len(rest); {
+		c := rest[i]
+		if c == '\n' {
+			if lex.single || lex.double {
+				return false
+			}
+			lineEnd = i
+			break
+		}
+		i += lex.advance(rest, i)
 	}
+	rest = rest[:lineEnd]
 	// If the operator line ends with a backslash continuation, a pipe or
 	// redirection may follow on the next line (e.g. `cat <<EOF \\\n| sh`):
 	// fail closed so the heredoc body remains classified.
@@ -485,6 +1622,60 @@ func heredocRecipientIsData(segment, line, rest string) bool {
 		k++
 	}
 	return k < len(words) && heredocDataConsumers[words[k]]
+}
+
+// heredocHasContinuationExpansionConflict reports whether an unquoted heredoc
+// body combines `\<newline>` continuations with active substitutions, split
+// `$\\\n` openers, or mutating/multiline `${...}` expansions (single-line
+// read-only expansions such as `${VERSION}` or `${PORT:-8080}` on another
+// line, as in Dockerfiles, are safe).
+func heredocHasContinuationExpansionConflict(rawBody string) bool {
+	if !strings.Contains(rawBody, "\\\n") {
+		return false
+	}
+	if strings.Contains(rawBody, "$(") || strings.Contains(rawBody, "`") ||
+		strings.Contains(rawBody, "$[") || strings.Contains(rawBody, "$\\\n") {
+		return true
+	}
+	for pos := 0; pos < len(rawBody); {
+		idx := strings.Index(rawBody[pos:], "${")
+		if idx < 0 {
+			return false
+		}
+		idx += pos
+		if end, ok := isSimpleBracedVarRef(rawBody, idx); ok {
+			pos = end
+			continue
+		}
+		// Allow single-line read-only braced parameter reads (`${PORT:-8080}`,
+		// `${VAR-default}`, `${VAR%/*}`) containing no newline, continuation,
+		// nested expansion, assignment `=`, or `@` transformation.
+		j := idx + 2
+		depth := 1
+		safe := true
+		for j < len(rawBody) && depth > 0 {
+			c := rawBody[j]
+			if c == '\n' || c == '\\' || c == '`' || c == '=' || c == '@' {
+				safe = false
+				break
+			}
+			if c == '$' && j+1 < len(rawBody) && (rawBody[j+1] == '(' || rawBody[j+1] == '[' || rawBody[j+1] == '{') {
+				safe = false
+				break
+			}
+			if c == '}' {
+				depth--
+				j++
+				break
+			}
+			j++
+		}
+		if !safe || depth != 0 {
+			return true
+		}
+		pos = j
+	}
+	return false
 }
 
 // readHeredocBodies consumes one body per pending operator starting at
@@ -511,10 +1702,15 @@ func readHeredocBodies(cmd string, i int, pending []pendingHeredoc) ([]string, i
 			if line == h.delim {
 				found = true
 				if !h.quoted {
-					// In POSIX/bash, backslash-newline line continuations are
-					// removed inside unquoted heredoc bodies before $(...) and
-					// variable expansions are recognised.
-					body := stripHeredocLineContinuations(cmd[bodyStart:i])
+					rawBody := cmd[bodyStart:i]
+					if heredocHasContinuationExpansionConflict(rawBody) {
+						// Line continuations inside unquoted heredocs interact
+						// differently with `#` comments inside `$(...)` or split
+						// expansion openers; fail closed so joinLineContinuations
+						// and stripComments handle the body intact.
+						return nil, 0, false
+					}
+					body := stripHeredocLineContinuations(rawBody)
 					s, ok := heredocSubstitutionSpans(body)
 					if !ok {
 						return nil, 0, false
@@ -564,19 +1760,432 @@ const maxParenDepth = 64
 
 // findMatchingParen finds the index of the `)` closing a `$(`, `<(`, or `>(`
 // whose body begins at s[start:]. It tracks single quotes, ANSI-C $'...'
-// quotes, double quotes, backslash escapes, comments, backticks, nested
-// parentheses, and `case ... in pattern) ... ;; esac` arms so quoted, escaped,
+// quotes, double quotes, backslash escapes, comments, backticks, `${...}`
+// parameter expansions, nested substitutions and parentheses, and
+// `case ... in pattern) ... ;; esac` arms so quoted, escaped, parameter,
 // or pattern-ending `)` characters never close the substitution early.
 func findMatchingParen(s string, start int, budget *int) (int, bool) {
-	return findMatchingParenRec(s, start, budget, 0)
+	return findMatchingParenRec(s, start, budget, 0, false)
 }
 
-func findMatchingParenRec(s string, start int, budget *int, recDepth int) (int, bool) {
+func findMatchingParenWithDash(s string, start int, budget *int, dash bool) (int, bool) {
+	return findMatchingParenRec(s, start, budget, 0, dash)
+}
+
+// skipParamExpansion finds the `}` closing a `${...}` parameter expansion
+// whose body begins at s[start:]. inDoubleOuter reports whether the `${...}`
+// itself appears inside double quotes. It fails closed (exhausting budget) on
+// unclosed expansions, depth overflow, or bash-vs-POSIX single-quote ambiguity
+// inside `"${...}"`.
+func skipParamExpansion(s string, start int, budget *int, recDepth int, inDoubleOuter bool) (int, bool) {
+	return skipParamExpansionMode(s, start, budget, recDepth, inDoubleOuter, false, false)
+}
+
+func skipParamExpansionMode(s string, start int, budget *int, recDepth int, inDoubleOuter, literalSingle, dash bool) (int, bool) {
 	if recDepth > maxParenDepth {
 		if budget != nil {
 			*budget = -1
 		}
 		return 0, false
+	}
+	inSingle := false
+	inANSI := false
+	inDouble := false
+	inBacktick := false
+	j := start
+	for j < len(s) {
+		if budget != nil {
+			*budget--
+			if *budget < 0 {
+				return 0, false
+			}
+		}
+		c := s[j]
+		if inSingle {
+			if inANSI && c == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if c == '\'' {
+				inSingle, inANSI = false, false
+			}
+			j++
+			continue
+		}
+		if inBacktick {
+			if c == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if c == '`' {
+				inBacktick = false
+			}
+			j++
+			continue
+		}
+		if inDouble {
+			if c == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+				j++
+				continue
+			}
+			if c == '$' && j+1 < len(s) && s[j+1] == '(' {
+				inner, ok := findMatchingParenRec(s, j+2, budget, recDepth+1, dash)
+				if !ok {
+					if budget != nil {
+						*budget = -1
+					}
+					return 0, false
+				}
+				j = inner + 1
+				continue
+			}
+			if c == '$' && j+1 < len(s) && s[j+1] == '{' {
+				inner, ok := skipParamExpansionMode(s, j+2, budget, recDepth+1, true, literalSingle, dash)
+				if !ok {
+					return 0, false
+				}
+				j = inner + 1
+				continue
+			}
+			if c == '`' {
+				inBacktick = true
+			}
+			j++
+			continue
+		}
+
+		// Outside nested quotes inside `${...}`.
+		if c == '\\' && j+1 < len(s) {
+			j += 2
+			continue
+		}
+		if c == '}' {
+			return j, true
+		}
+		if c == '"' {
+			inDouble = true
+			j++
+			continue
+		}
+		if c == '`' {
+			inBacktick = true
+			j++
+			continue
+		}
+		if c == '$' && j+1 < len(s) && s[j+1] == '(' {
+			inner, ok := findMatchingParenRec(s, j+2, budget, recDepth+1, dash)
+			if !ok {
+				if budget != nil {
+					*budget = -1
+				}
+				return 0, false
+			}
+			j = inner + 1
+			continue
+		}
+		if c == '$' && j+1 < len(s) && s[j+1] == '{' {
+			inner, ok := skipParamExpansionMode(s, j+2, budget, recDepth+1, inDoubleOuter, literalSingle, dash)
+			if !ok {
+				return 0, false
+			}
+			j = inner + 1
+			continue
+		}
+		if literalSingle {
+			// In POSIX sh/dash arithmetic `$(( ... ))`, single quotes inside
+			// `${...}` are literal, so `}` closes `${...}` directly.
+			j++
+			continue
+		}
+		if !inDoubleOuter {
+			if c == '\'' {
+				inSingle = true
+				j++
+				continue
+			}
+			if c == '$' && j+1 < len(s) && s[j+1] == '\'' {
+				inSingle, inANSI = true, true
+				j += 2
+				continue
+			}
+		} else if c == '\'' {
+			// Bash treats `'` inside `"${...}"` as quoting `}` while POSIX sh
+			// (dash) treats it as literal. Allow harmless literal pairs like
+			// `"${x:-'hello'}"` where both shells agree on the closing `}`,
+			// and fail closed if the span is unclosed or contains syntax bytes.
+			k := j + 1
+			for k < len(s) && s[k] != '\'' {
+				if budget != nil {
+					*budget--
+					if *budget < 0 {
+						return 0, false
+					}
+				}
+				if strings.IndexByte("}\")$`\\\n", s[k]) >= 0 {
+					if budget != nil {
+						*budget = -1
+					}
+					return 0, false
+				}
+				k++
+			}
+			if k >= len(s) {
+				if budget != nil {
+					*budget = -1
+				}
+				return 0, false
+			}
+			j = k + 1
+			continue
+		}
+		j++
+	}
+	if budget != nil {
+		*budget = -1
+	}
+	return 0, false
+}
+
+// isArithmeticDoubleParen checks whether s[start:] (immediately after the
+// second `(` of `$((` or `((`) is a balanced arithmetic expression closing
+// with `))`. It rejects unquoted `;`/`\n` at top level (unless allowSemicolon
+// is true for `for ((...))`) and rejects adjacent whitespace-separated operands
+// (such as `case a` or `(true) esac`) so nested subshells like
+// `(((case a in a) (true) esac)))` are parsed as normal subshells instead.
+func isArithmeticDoubleParen(s string, start int, budget *int, recDepth int, allowSemicolon, dash bool) (int, bool) {
+	if recDepth > maxParenDepth {
+		if budget != nil {
+			*budget = -1
+		}
+		return 0, false
+	}
+	depth := 1
+	inSingle := false
+	inANSI := false
+	inDouble := false
+	inBacktick := false
+	inWord := false
+	lastWasOperand := false
+	j := start
+	for j < len(s) {
+		if budget != nil {
+			*budget--
+			if *budget < 0 {
+				return 0, false
+			}
+		}
+		c := s[j]
+		if inSingle {
+			if inANSI && c == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if c == '\'' {
+				inSingle, inANSI = false, false
+				lastWasOperand = true
+			}
+			j++
+			continue
+		}
+		if inBacktick {
+			if c == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if c == '`' {
+				inBacktick = false
+				lastWasOperand = true
+			}
+			j++
+			continue
+		}
+		if inDouble {
+			if c == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+				lastWasOperand = true
+				j++
+				continue
+			}
+			if c == '$' && j+1 < len(s) && s[j+1] == '(' {
+				inner, ok := findMatchingParenRec(s, j+2, budget, recDepth+1, dash)
+				if !ok {
+					return 0, false
+				}
+				j = inner + 1
+				continue
+			}
+			if c == '$' && j+1 < len(s) && s[j+1] == '{' {
+				inner, ok := skipParamExpansionMode(s, j+2, budget, recDepth+1, true, dash, dash)
+				if !ok {
+					return 0, false
+				}
+				j = inner + 1
+				continue
+			}
+			if c == '`' {
+				inBacktick = true
+			}
+			j++
+			continue
+		}
+		if c == ' ' || c == '\t' {
+			if inWord {
+				inWord = false
+				lastWasOperand = true
+			}
+			j++
+			continue
+		}
+		if c == '\\' && j+1 < len(s) {
+			j += 2
+			continue
+		}
+		if c == '$' && j+1 < len(s) && s[j+1] == '(' {
+			if !inWord && lastWasOperand {
+				return 0, false
+			}
+			inner, ok := findMatchingParenRec(s, j+2, budget, recDepth+1, dash)
+			if !ok {
+				return 0, false
+			}
+			inWord = true
+			j = inner + 1
+			continue
+		}
+		if c == '$' && j+1 < len(s) && s[j+1] == '{' {
+			if !inWord && lastWasOperand {
+				return 0, false
+			}
+			inner, ok := skipParamExpansionMode(s, j+2, budget, recDepth+1, dash, dash, dash)
+			if !ok {
+				return 0, false
+			}
+			inWord = true
+			j = inner + 1
+			continue
+		}
+		if c == '\'' {
+			if dash {
+				// In POSIX sh/dash, bare `'` inside `$(( ... ))` does not open
+				// a quoted span; `))` closes the arithmetic expression directly.
+				j++
+				continue
+			}
+			if !inWord && lastWasOperand {
+				return 0, false
+			}
+			inWord = false
+			inSingle = true
+			j++
+			continue
+		}
+		if c == '$' && j+1 < len(s) && s[j+1] == '\'' {
+			if !inWord && lastWasOperand {
+				return 0, false
+			}
+			inWord = false
+			inSingle, inANSI = true, true
+			j += 2
+			continue
+		}
+		if c == '"' {
+			if dash {
+				j++
+				continue
+			}
+			if !inWord && lastWasOperand {
+				return 0, false
+			}
+			inWord = false
+			inDouble = true
+			j++
+			continue
+		}
+		if c == '`' {
+			if !inWord && lastWasOperand {
+				return 0, false
+			}
+			inWord = false
+			inBacktick = true
+			j++
+			continue
+		}
+		if (c == ';' || c == '\n') && depth == 1 && !allowSemicolon {
+			return 0, false
+		}
+		if c == '(' {
+			if inWord || lastWasOperand {
+				// Arithmetic does not have function calls `f(...)` or adjacent
+				// `(a) (b)` without an operator.
+				return 0, false
+			}
+			depth++
+			lastWasOperand = false
+			j++
+			continue
+		}
+		if c == ')' {
+			inWord = false
+			depth--
+			if depth == 0 {
+				if j+1 < len(s) && s[j+1] == ')' {
+					return j + 1, true
+				}
+				return 0, false
+			}
+			lastWasOperand = true
+			j++
+			continue
+		}
+		if strings.IndexByte("+-*/%<>=!&|^~?:,;[", c) >= 0 {
+			inWord = false
+			lastWasOperand = false
+			j++
+			continue
+		}
+		if c == ']' {
+			inWord = false
+			lastWasOperand = true
+			j++
+			continue
+		}
+		// Identifier/number/word byte.
+		if !inWord && lastWasOperand {
+			return 0, false
+		}
+		inWord = true
+		j++
+	}
+	return 0, false
+}
+
+func findMatchingParenRec(s string, start int, budget *int, recDepth int, dash bool) (int, bool) {
+	if recDepth > maxParenDepth {
+		if budget != nil {
+			*budget = -1
+		}
+		return 0, false
+	}
+	// If invoked directly on an arithmetic expansion `$(( ... ))` (from
+	// top-level, double-quoted, `${...}`, or heredoc callers), match the
+	// closing `))` via arithmetic scanning so `<<` (left shift) and variable
+	// names like `case`/`in` do not fail closed or desync.
+	if start >= 2 && s[start-2] == '$' && s[start-1] == '(' && start < len(s) && s[start] == '(' {
+		if end, ok := isArithmeticDoubleParen(s, start+1, budget, recDepth+1, false, dash); ok {
+			return end, true
+		}
+		if budget != nil && *budget < 0 {
+			return 0, false
+		}
 	}
 	const (
 		casePatternStart = iota // immediately after `in`, `;;`, `;&`, `;;&` (empty `esac` allowed)
@@ -587,68 +2196,199 @@ func findMatchingParenRec(s string, start int, budget *int, recDepth int) (int, 
 		depth int
 		state int
 	}
+	const (
+		caseHeaderNone = iota
+		caseHeaderWaitWord
+		caseHeaderWaitIn
+	)
+	type parenFrame struct {
+		hadToken             bool
+		isSubst              bool
+		inDataParen          bool
+		savedCaseHeader      int
+		savedCaseSawToken    bool
+		savedInDoubleBracket bool
+	}
 	depth := 1
 	inSingle := false
 	inANSI := false
 	inDouble := false
 	inBacktick := false
+	inDoubleBracket := false
 	var cases []caseState
+	var parenStack []parenFrame
 	wordStart := -1
-	glued := -1     // the escaped byte before this position is part of a word
-	wordPos := true // true when the next word is at command/separator position
-	expectCaseIn := 0
+	wordGlued := false // current token contains quotes/escapes/expansions
+	wordPos := true    // true when the next word is at command/separator position
+	allowEsac := false // true right after compound closers (`}`, `fi`, `done`, `]]`, `)`)
+	caseHeader := caseHeaderNone
+	caseHeaderSawToken := false
+	afterTime := false
+	afterFunc := false
+	afterCoproc := false
+	afterFor := false
 
-	flushWord := func(end int) {
-		if wordStart < 0 {
-			return
+	inDataParen := func() bool {
+		return len(parenStack) > 0 && parenStack[len(parenStack)-1].inDataParen
+	}
+
+	markParenToken := func() {
+		if len(parenStack) > 0 {
+			parenStack[len(parenStack)-1].hadToken = true
 		}
-		w := s[wordStart:end]
-		wordStart = -1
-		if expectCaseIn > 0 {
-			if w == "in" {
-				expectCaseIn--
-				cases = append(cases, caseState{depth: depth, state: casePatternStart})
-				wordPos = true
-			}
-			return
-		}
-		if len(cases) > 0 && cases[len(cases)-1].depth == depth {
-			st := cases[len(cases)-1].state
-			if w == "esac" && (st == casePatternStart || (st == caseBody && wordPos)) {
-				cases = cases[:len(cases)-1]
-				wordPos = false
-				return
-			}
-			if st == casePatternStart {
-				cases[len(cases)-1].state = casePatternCont
-				wordPos = false
-				return
-			}
-			if st == casePatternCont {
-				wordPos = false
-				return
-			}
-		}
-		if wordPos {
-			switch w {
-			case "case":
-				expectCaseIn++
-				wordPos = false
-				return
-			case "then", "do", "else", "elif", "!", "time", "coproc":
-				// Command-introducing keywords keep wordPos true so a
-				// following `case` is recognized.
-				wordPos = true
-				return
-			}
-		}
-		wordPos = false
 	}
 
 	markPatternToken := func() {
 		if len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state == casePatternStart {
 			cases[len(cases)-1].state = casePatternCont
 		}
+	}
+
+	flushWord := func(end int) {
+		if wordStart < 0 {
+			if caseHeader == caseHeaderWaitWord && caseHeaderSawToken {
+				caseHeader = caseHeaderWaitIn
+				caseHeaderSawToken = false
+			}
+			if wordGlued {
+				wordGlued = false
+				allowEsac = false
+				if afterCoproc || afterFunc {
+					wordPos = true
+				} else {
+					wordPos = false
+				}
+				afterTime = false
+				afterFunc = false
+				afterCoproc = false
+				afterFor = false
+			}
+			return
+		}
+		w := s[wordStart:end]
+		gluedWord := wordGlued
+		wordStart = -1
+		wordGlued = false
+
+		if inDataParen() {
+			allowEsac = false
+			wordPos = false
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			return
+		}
+		if inDoubleBracket {
+			if !gluedWord && w == "]]" {
+				inDoubleBracket = false
+				allowEsac = true
+			} else {
+				allowEsac = false
+			}
+			wordPos = false
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			return
+		}
+
+		if caseHeader == caseHeaderWaitWord {
+			caseHeader = caseHeaderWaitIn
+			caseHeaderSawToken = false
+			wordPos = false
+			allowEsac = false
+			return
+		}
+		if caseHeader == caseHeaderWaitIn {
+			if !gluedWord && w == "in" {
+				caseHeader = caseHeaderNone
+				cases = append(cases, caseState{depth: depth, state: casePatternStart})
+				wordPos = true
+			}
+			allowEsac = false
+			return
+		}
+		if len(cases) > 0 && cases[len(cases)-1].depth == depth {
+			st := cases[len(cases)-1].state
+			if !gluedWord && w == "esac" && (st == casePatternStart || (st == caseBody && (wordPos || allowEsac))) {
+				cases = cases[:len(cases)-1]
+				wordPos = false
+				allowEsac = true
+				afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+				return
+			}
+			if st == casePatternStart {
+				cases[len(cases)-1].state = casePatternCont
+				wordPos = false
+				allowEsac = false
+				afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+				return
+			}
+			if st == casePatternCont {
+				wordPos = false
+				allowEsac = false
+				afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+				return
+			}
+		}
+		wasAllowEsac := allowEsac
+		allowEsac = false
+		if afterFunc {
+			afterFunc = false
+			wordPos = true
+			return
+		}
+		if afterTime && !gluedWord && strings.HasPrefix(w, "-") && len(w) > 1 {
+			if w == "--" {
+				afterTime = false
+			}
+			wordPos = true
+			return
+		}
+		wasCoproc := afterCoproc
+		afterTime, afterCoproc, afterFor = false, false, false
+		if !gluedWord && (wordPos || wasAllowEsac) {
+			switch w {
+			case "}", "fi", "done":
+				wordPos = false
+				allowEsac = true
+				return
+			}
+		}
+		if wordPos && !gluedWord {
+			switch w {
+			case "case":
+				caseHeader = caseHeaderWaitWord
+				caseHeaderSawToken = false
+				wordPos = false
+				return
+			case "[[":
+				inDoubleBracket = true
+				wordPos = false
+				return
+			case "if", "then", "elif", "else", "while", "until", "do", "!":
+				wordPos = true
+				return
+			case "time":
+				wordPos = true
+				afterTime = true
+				return
+			case "coproc":
+				wordPos = true
+				afterCoproc = true
+				return
+			case "function":
+				wordPos = false
+				afterFunc = true
+				return
+			case "for":
+				wordPos = false
+				afterFor = true
+				return
+			}
+		}
+		if wasCoproc {
+			// `coproc NAME compound_cmd`: optional identifier before the command.
+			wordPos = true
+			return
+		}
+		wordPos = false
 	}
 
 	j := start
@@ -694,7 +2434,15 @@ func findMatchingParenRec(s string, start int, budget *int, recDepth int) (int, 
 			}
 			if c == '$' && j+1 < len(s) && s[j+1] == '(' {
 				// Nested $(...) inside double quotes restarts quoting.
-				inner, ok := findMatchingParenRec(s, j+2, budget, recDepth+1)
+				inner, ok := findMatchingParenRec(s, j+2, budget, recDepth+1, dash)
+				if !ok {
+					return 0, false
+				}
+				j = inner + 1
+				continue
+			}
+			if c == '$' && j+1 < len(s) && s[j+1] == '{' {
+				inner, ok := skipParamExpansionMode(s, j+2, budget, recDepth+1, true, false, dash)
 				if !ok {
 					return 0, false
 				}
@@ -710,103 +2458,289 @@ func findMatchingParenRec(s string, start int, budget *int, recDepth int) (int, 
 
 		// Outside quotes.
 		if c == '\\' && j+1 < len(s) {
-			wordPos = false
 			wordStart = -1
+			wordGlued = true
+			wordPos = false
+			allowEsac = false
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			if caseHeader == caseHeaderWaitWord {
+				caseHeaderSawToken = true
+			}
 			markPatternToken()
+			markParenToken()
 			j += 2
-			glued = j
 			continue
 		}
-		if c == '#' && wordStart < 0 && glued != j && (j == start || strings.IndexByte(" \t\n;&|({", s[j-1]) >= 0) {
+		if c == '#' && wordStart < 0 && !wordGlued && !inDataParen() && !inDoubleBracket {
 			if nl := strings.IndexByte(s[j:], '\n'); nl >= 0 {
+				if budget != nil {
+					*budget -= nl
+					if *budget < 0 {
+						return 0, false
+					}
+				}
 				j += nl + 1
 				wordPos = true
+				allowEsac = false
+				afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
 				continue
+			}
+			if budget != nil {
+				*budget -= len(s) - j
+				if *budget < 0 {
+					return 0, false
+				}
 			}
 			return 0, false
 		}
 		// An unconsumed heredoc inside $(...) may contain `)` in its body;
 		// fail closed rather than closing $(...) on body text.
-		if c == '<' && j+1 < len(s) && s[j+1] == '<' && (j+2 >= len(s) || s[j+2] != '<') {
+		if c == '<' && j+1 < len(s) && s[j+1] == '<' && (j+2 >= len(s) || s[j+2] != '<') && !inDataParen() {
 			if budget != nil {
 				*budget = -1
 			}
 			return 0, false
 		}
+		// Nested unquoted command/process substitution (and arithmetic `$((`):
+		// track iteratively on parenStack (saving outer case/bracket state) so
+		// deeply nested substitutions do not exhaust recursion depth while
+		// staying isolated from outer case patterns and headers.
+		if (c == '$' || c == '<' || c == '>') && j+1 < len(s) && s[j+1] == '(' {
+			wordStart = -1
+			wordGlued = false
+			allowEsac = false
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			if caseHeader == caseHeaderWaitWord {
+				caseHeaderSawToken = true
+			}
+			markPatternToken()
+			markParenToken()
+			if c == '$' && j+2 < len(s) && s[j+2] == '(' {
+				if end, ok := isArithmeticDoubleParen(s, j+3, budget, recDepth+1, false, dash); ok {
+					wordGlued = true
+					wordPos = false
+					j = end + 1
+					continue
+				}
+				if budget != nil && *budget < 0 {
+					return 0, false
+				}
+			}
+			depth++
+			parenStack = append(parenStack, parenFrame{
+				hadToken:             true,
+				isSubst:              true,
+				inDataParen:          false,
+				savedCaseHeader:      caseHeader,
+				savedCaseSawToken:    caseHeaderSawToken,
+				savedInDoubleBracket: inDoubleBracket,
+			})
+			caseHeader = caseHeaderNone
+			caseHeaderSawToken = false
+			inDoubleBracket = false
+			wordPos = true
+			j += 2
+			continue
+		}
+		// Redirection operators (`<`, `>`) delimit the preceding word so
+		// `esac</dev/null` and `]]>/dev/null` still close `case` and `[[`.
+		if c == '<' || c == '>' {
+			flushWord(j)
+			if !inDataParen() && !inDoubleBracket {
+				allowEsac = false
+				wordPos = false
+				afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			}
+			markParenToken()
+			j++
+			continue
+		}
+		// Parameter expansion `${...}`: an unquoted `)` inside `${x:-)}`
+		// is data inside the expansion, not the closer of `$(...)`.
+		if c == '$' && j+1 < len(s) && s[j+1] == '{' {
+			wordStart = -1
+			wordGlued = true
+			wordPos = false
+			allowEsac = false
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			if caseHeader == caseHeaderWaitWord {
+				caseHeaderSawToken = true
+			}
+			markPatternToken()
+			markParenToken()
+			inner, ok := skipParamExpansionMode(s, j+2, budget, recDepth+1, false, false, dash)
+			if !ok {
+				return 0, false
+			}
+			j = inner + 1
+			continue
+		}
 		if c == '\'' {
 			wordStart = -1
+			wordGlued = true
 			wordPos = false
+			allowEsac = false
+			afterTime, afterFor = false, false
+			if caseHeader == caseHeaderWaitWord {
+				caseHeaderSawToken = true
+			}
 			markPatternToken()
+			markParenToken()
 			inSingle = true
 			j++
 			continue
 		}
 		if c == '$' && j+1 < len(s) && s[j+1] == '\'' {
 			wordStart = -1
+			wordGlued = true
 			wordPos = false
+			allowEsac = false
+			afterTime, afterFor = false, false
+			if caseHeader == caseHeaderWaitWord {
+				caseHeaderSawToken = true
+			}
 			markPatternToken()
+			markParenToken()
 			inSingle, inANSI = true, true
 			j += 2
 			continue
 		}
 		if c == '"' {
 			wordStart = -1
+			wordGlued = true
 			wordPos = false
+			allowEsac = false
+			afterTime, afterFor = false, false
+			if caseHeader == caseHeaderWaitWord {
+				caseHeaderSawToken = true
+			}
 			markPatternToken()
+			markParenToken()
 			inDouble = true
 			j++
 			continue
 		}
 		if c == '`' {
 			wordStart = -1
+			wordGlued = true
 			wordPos = false
+			allowEsac = false
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			if caseHeader == caseHeaderWaitWord {
+				caseHeaderSawToken = true
+			}
 			markPatternToken()
+			markParenToken()
 			inBacktick = true
 			j++
 			continue
 		}
-		if c == '{' && wordStart < 0 && wordPos {
+		if c == '{' && !inDataParen() && !inDoubleBracket && wordStart < 0 && !wordGlued && wordPos &&
+			(j+1 == len(s) || strings.IndexByte(" \t\n;&|", s[j+1]) >= 0) {
 			wordPos = true
+			allowEsac = false
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			markParenToken()
 			j++
 			continue
 		}
 		if c == '(' {
+			isArrayAssign := j > start && s[j-1] == '=' && (wordStart >= 0 || wordGlued)
 			flushWord(j)
-			// In a case pattern, an optional leading `(` before the pattern
-			// does not open a subshell.
-			if len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state != caseBody {
+			wasFor := afterFor
+			// In a case pattern, an optional leading `(` is valid only at the
+			// start of a pattern clause (`casePatternStart`), not after an
+			// extglob prefix like `@(` or `!(`, and does not open a subshell.
+			if !inDataParen() && !inDoubleBracket && len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state == casePatternStart {
 				cases[len(cases)-1].state = casePatternCont
+				markParenToken()
 				j++
 				continue
 			}
+			markParenToken()
+			parentData := inDataParen()
+			frameData := parentData || inDoubleBracket || isArrayAssign
+			if !frameData && j+1 < len(s) && s[j+1] == '(' {
+				// `(( ... ))` (arithmetic command or `for ((...))`): only skip
+				// as arithmetic when it actually closes with `))` without
+				// top-level `;` (unless `for ((...))`). Nested subshells such
+				// as `((case a in a) : ;; esac) )` or `(((true); ...))` fall
+				// through and parse as ordinary subshells.
+				if end, ok := isArithmeticDoubleParen(s, j+2, budget, recDepth+1, wasFor, dash); ok {
+					wordPos = wasFor
+					allowEsac = !wasFor
+					afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+					j = end + 1
+					continue
+				}
+				if budget != nil && *budget < 0 {
+					return 0, false
+				}
+			}
 			depth++
-			wordPos = true
+			parenStack = append(parenStack, parenFrame{
+				hadToken:             frameData,
+				inDataParen:          frameData,
+				savedCaseHeader:      caseHeader,
+				savedCaseSawToken:    caseHeaderSawToken,
+				savedInDoubleBracket: inDoubleBracket,
+			})
+			caseHeader = caseHeaderNone
+			caseHeaderSawToken = false
+			allowEsac = false
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			wordPos = !frameData
 			j++
 			continue
 		}
 		if c == ')' {
 			flushWord(j)
-			if len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state != caseBody {
+			if !inDataParen() && !inDoubleBracket && len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state != caseBody {
 				cases[len(cases)-1].state = caseBody
 				wordPos = true
+				allowEsac = false
+				afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
 				j++
 				continue
 			}
 			depth--
+			for len(cases) > 0 && cases[len(cases)-1].depth > depth {
+				cases = cases[:len(cases)-1]
+			}
 			if depth == 0 {
 				return j, true
 			}
-			wordPos = false
+			var frame parenFrame
+			if len(parenStack) > 0 {
+				frame = parenStack[len(parenStack)-1]
+				parenStack = parenStack[:len(parenStack)-1]
+			}
+			caseHeader = frame.savedCaseHeader
+			caseHeaderSawToken = frame.savedCaseSawToken
+			inDoubleBracket = frame.savedInDoubleBracket
+			wordGlued = frame.isSubst
+			// Empty `()` (e.g. `f() case ...`) allows a compound keyword
+			// immediately after `)` with no separator.
+			wordPos = !frame.hadToken
+			allowEsac = !frame.isSubst && !frame.inDataParen && !inDoubleBracket && !inDataParen()
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
 			j++
 			continue
 		}
 		if c == ';' || c == '&' || c == '|' || c == '\n' {
 			flushWord(j)
+			if inDataParen() || inDoubleBracket {
+				markParenToken()
+				j++
+				continue
+			}
 			if c == '|' && len(cases) > 0 && cases[len(cases)-1].depth == depth && cases[len(cases)-1].state != caseBody {
 				// `|` separates alternatives inside a case pattern, so
 				// a following `esac` is still a pattern word, not the closer.
 				cases[len(cases)-1].state = casePatternCont
 				wordPos = false
+				allowEsac = false
+				markParenToken()
 				j++
 				continue
 			}
@@ -819,9 +2753,15 @@ func findMatchingParenRec(s string, start int, budget *int, recDepth int) (int, 
 					j++
 				}
 				wordPos = true
+				allowEsac = false
+				afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+				markParenToken()
 				continue
 			}
 			wordPos = true
+			allowEsac = false
+			afterTime, afterFunc, afterCoproc, afterFor = false, false, false, false
+			markParenToken()
 			j++
 			continue
 		}
@@ -830,22 +2770,20 @@ func findMatchingParenRec(s string, start int, budget *int, recDepth int) (int, 
 			j++
 			continue
 		}
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '!' {
-			if wordStart < 0 {
-				wordStart = j
-			}
-		} else {
-			wordStart = -1
-			wordPos = false
-			markPatternToken()
+		if wordStart < 0 && !wordGlued {
+			wordStart = j
 		}
+		if caseHeader == caseHeaderWaitWord {
+			caseHeaderSawToken = true
+		}
+		markParenToken()
 		j++
 	}
 	return 0, false
 }
 
-// heredocSubstitutionSpans returns the $(…) and `…` spans of an unquoted
-// here-document body, the only parts of it the shell executes.
+// heredocSubstitutionSpans returns the $(…), side-effecting/arithmetic ${…},
+// and `…` spans of an unquoted here-document body.
 func heredocSubstitutionSpans(body string) ([]string, bool) {
 	var spans []string
 	budget := 8*len(body) + 4096
@@ -859,6 +2797,22 @@ func heredocSubstitutionSpans(body string) ([]string, bool) {
 				return nil, false
 			}
 			spans = append(spans, body[i:end+1])
+			i = end + 1
+		case body[i] == '$' && i+1 < len(body) && body[i+1] == '{':
+			end, ok := skipParamExpansion(body, i+2, &budget, 0, true)
+			if !ok {
+				return nil, false
+			}
+			span := body[i : end+1]
+			if heredocParamSpanNeedsEmit(span) {
+				if strings.ContainsAny(span, " \t\n\r|;&<>") {
+					if strings.Contains(span, "\"") {
+						return nil, false
+					}
+					span = "\"" + span + "\""
+				}
+				spans = append(spans, span)
+			}
 			i = end + 1
 		case body[i] == '`':
 			j := i + 1
@@ -880,6 +2834,54 @@ func heredocSubstitutionSpans(body string) ([]string, bool) {
 	return spans, true
 }
 
+// heredocParamSpanNeedsEmit reports whether a `${...}` span (or any nested
+// `${...}` inside it) from an unquoted heredoc can mutate shell state
+// (`:=` / `=`), run nested substitutions (`$(...)` / “ `...` “), or
+// evaluate arithmetic (`[...]` / `${s:off:len}`). Pure default reads such as
+// `${TITLE:-foo | bar}` need not be re-emitted.
+func heredocParamSpanNeedsEmit(span string) bool {
+	if len(span) < 4 || !strings.HasPrefix(span, "${") || !strings.HasSuffix(span, "}") {
+		return false
+	}
+	if strings.Contains(span, "$(") || strings.Contains(span, "`") || strings.Contains(span, "[") {
+		return true
+	}
+	for i := 0; i+3 < len(span); i++ {
+		if span[i] != '$' || span[i+1] != '{' {
+			continue
+		}
+		k := i + 2
+		if k < len(span)-1 && (span[k] == '#' || span[k] == '!') {
+			k++
+		}
+		nameStart := k
+		for k < len(span)-1 && isShellVarByte(span[k]) {
+			k++
+		}
+		if k == nameStart || k >= len(span)-1 {
+			continue
+		}
+		switch span[k] {
+		case '=':
+			return true
+		case ':':
+			if k+1 >= len(span)-1 {
+				continue
+			}
+			next := span[k+1]
+			if next == '=' {
+				return true
+			}
+			// `${var:offset:len}` evaluates offset/len arithmetically, unlike
+			// `:-`, `:?`, `:+`.
+			if next != '-' && next != '?' && next != '+' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ── ANSI-C quoting ─────────────────────────────────────────────────────
 
 // decodeANSIC rewrites $'...' ANSI-C quoted strings to their literal value,
@@ -894,27 +2896,66 @@ func decodeANSIC(cmd string) string {
 	if !strings.Contains(cmd, "$'") {
 		return cmd
 	}
-	var out strings.Builder
+	const maxKwLen = 8 // longest entry in isShellStructuralKeyword ("function")
+	isDelim := func(b byte) bool {
+		return strings.IndexByte(" \t\n\r;|&()<>'\"$`\\", b) >= 0
+	}
+	out := make([]byte, 0, len(cmd)+8)
 	var lex shellLex
 	for i := 0; i < len(cmd); {
 		if !lex.single && !lex.double && cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '\'' {
 			if word, end, ok := decodeANSICWord(cmd, i+2); ok {
-				out.WriteString(quoteDecodedWord(word))
+				q := quoteDecodedWord(word)
+				if q == word && len(word) <= maxKwLen {
+					// If glued onto adjacent unquoted bytes to form a structural
+					// keyword (`$'f'i`, `f$'i'`, `$''esac`, `$'\0'fi`), quote it
+					// so findMatchingParenRec and tokenizeMarkedFull keep it data.
+					// Bound lookaround to maxKwLen bytes for O(N) worst-case time.
+					rem := maxKwLen - len(word)
+					preStart := len(out)
+					preLimit := len(out) - rem
+					if preLimit < 0 {
+						preLimit = 0
+					}
+					for preStart > preLimit && !isDelim(out[preStart-1]) {
+						preStart--
+					}
+					tooLong := preStart > 0 && !isDelim(out[preStart-1])
+					if !tooLong {
+						rem -= len(out) - preStart
+						sufEnd := end
+						sufLimit := end + rem
+						if sufLimit > len(cmd) {
+							sufLimit = len(cmd)
+						}
+						for sufEnd < sufLimit && !isDelim(cmd[sufEnd]) {
+							sufEnd++
+						}
+						if sufEnd < len(cmd) && !isDelim(cmd[sufEnd]) {
+							tooLong = true
+						}
+						if !tooLong && isShellStructuralKeyword(string(out[preStart:])+word+cmd[end:sufEnd]) {
+							q = "'" + word + "'"
+						}
+					}
+				}
+				out = append(out, q...)
 				i = end
 				continue
 			}
 		}
 		n := lex.advance(cmd, i)
-		out.WriteString(cmd[i : i+n])
+		out = append(out, cmd[i:i+n]...)
 		i += n
 	}
-	return out.String()
+	return string(out)
 }
 
 // quoteDecodedWord renders a decoded $'…' value so later phases see it as
 // one literal word. Plain words (letters, digits and path/option punctuation)
-// are emitted bare; anything containing whitespace, a quote or other shell
-// syntax is single-quoted, with an embedded quote written as an escaped pair.
+// are emitted bare; anything containing whitespace, a quote, other shell
+// syntax, or a shell reserved word is single-quoted, with an embedded quote
+// written as an escaped pair.
 func quoteDecodedWord(word string) string {
 	plain := true
 	for i := 0; i < len(word); i++ {
@@ -924,7 +2965,7 @@ func quoteDecodedWord(word string) string {
 			break
 		}
 	}
-	if plain {
+	if plain && !isShellStructuralKeyword(word) {
 		return word
 	}
 	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
@@ -1065,9 +3106,10 @@ func hexRun(s string, from, limit int) int {
 // ── Brace expansion ────────────────────────────────────────────────────
 
 const (
-	maxBraceWords     = 1024     // alternatives produced for a single word
-	maxBraceWordBytes = 64 << 10 // bytes produced for a single word
-	maxBraceWork      = 4 << 20  // bytes scanned across one command
+	maxBraceWords      = 1024      // alternatives produced for a single word
+	maxBraceWordBytes  = 64 << 10  // bytes produced for a single word
+	maxBraceTotalBytes = 512 << 10 // bytes produced across one command
+	maxBraceWork       = 4 << 20   // bytes scanned across one command
 
 	// braceOverflowToken is emitted as its own (unknown) command when a word
 	// expands past the caps, so an expansion too large to inspect is denied
@@ -1096,6 +3138,7 @@ func expandBraces(cmd string) string {
 	}
 	var out strings.Builder
 	budget := &braceBudget{}
+	overflowed := false
 	for i := 0; i < len(cmd); {
 		c := cmd[i]
 		if isBraceBoundary(c) {
@@ -1123,6 +3166,14 @@ func expandBraces(cmd string) string {
 			out.WriteString(word)
 			continue
 		}
+		if overflowed || out.Len() >= maxBraceTotalBytes {
+			if !overflowed {
+				overflowed = true
+				out.WriteString(" ; " + braceOverflowToken + " ; ")
+			}
+			out.WriteString(word)
+			continue
+		}
 		words, ok := braceExpandWord(word, budget)
 		if !ok {
 			out.WriteString(" ; " + braceOverflowToken + " ; " + word)
@@ -1130,6 +3181,17 @@ func expandBraces(cmd string) string {
 		}
 		if len(words) == 1 && words[0] == word {
 			out.WriteString(word)
+			continue
+		}
+		expandedBytes := 1
+		for _, w := range words {
+			if w != "" {
+				expandedBytes += len(w) + 3
+			}
+		}
+		if out.Len()+expandedBytes > maxBraceTotalBytes {
+			overflowed = true
+			out.WriteString(" ; " + braceOverflowToken + " ; " + word)
 			continue
 		}
 		out.WriteString(" ")
@@ -1141,7 +3203,15 @@ func expandBraces(cmd string) string {
 			if !first {
 				out.WriteByte(' ')
 			}
-			out.WriteString(w)
+			if isShellStructuralKeyword(w) {
+				// Brace expansion runs after reserved-word recognition in bash,
+				// so a synthesized keyword is always data, never syntax.
+				out.WriteByte('\'')
+				out.WriteString(w)
+				out.WriteByte('\'')
+			} else {
+				out.WriteString(w)
+			}
 			first = false
 		}
 		out.WriteString(" ")

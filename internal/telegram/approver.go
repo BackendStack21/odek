@@ -351,16 +351,26 @@ func (a *TelegramApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, des
 	case action := <-pr.resp:
 		select {
 		case <-a.cancel:
+			if err := a.bot.EditMessageText(a.ChatID, pr.messageID,
+				"🚫 *Cancelled* — the operation was not executed",
+				&SendOpts{ParseMode: ParseModeMarkdownV2, ReplyMarkup: &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{}}}); err != nil {
+				a.log.Warn("telegram approver: cancel prompt edit failed", "message_id", pr.messageID, "error", err)
+			}
 			return fmt.Errorf("operation cancelled: %s", danger.SanitizeInline(cmd))
 		default:
 		}
-		// Edit the approval message to remove buttons and show the user's decision.
+		// Edit the approval message to remove buttons and show the actual
+		// decision (never report "Trusted" when trust-session is disallowed).
 		answerText := ""
 		switch action {
 		case "approve":
 			answerText = "✅ *Approved*"
 		case "trust":
-			answerText = fmt.Sprintf("🔒 *Trusted:* `%s`", cls)
+			if allowTrust {
+				answerText = fmt.Sprintf("🔒 *Trusted:* `%s`", cls)
+			} else {
+				answerText = "❌ *Denied*"
+			}
 		case "deny":
 			answerText = "❌ *Denied*"
 		default:
@@ -458,10 +468,11 @@ func (a *TelegramApprover) HandleCallback(data string, userID int64) bool {
 type callbackOutcome int
 
 const (
-	callbackNotApproval callbackOutcome = iota // not an approval callback
-	callbackAccepted                           // delivered to the waiting request
-	callbackWrongUser                          // pressed by someone who may not answer
-	callbackStale                              // request no longer pending, or already answered
+	callbackNotApproval     callbackOutcome = iota // not an approval callback
+	callbackAccepted                               // delivered to the waiting request
+	callbackWrongUser                              // pressed by someone who may not answer
+	callbackStale                                  // request no longer pending, or already answered
+	callbackTrustDisallowed                        // trust callback sent for a prompt where trust-session is disallowed
 )
 
 // resolveCallback is HandleCallback with the outcome kept, so the caller can
@@ -503,6 +514,7 @@ func (a *TelegramApprover) resolveCallback(data string, userID int64) callbackOu
 	if pr.userID != 0 && pr.userID != userID {
 		return callbackWrongUser
 	}
+	trustDisallowed := action == "trust" && !pr.allowTrust
 	// Non-blocking send: the buffered channel has a single-shot reader.
 	// A duplicate callback (double-tap, Telegram retry) arriving after
 	// the reader consumed the action must not block HandleCallback —
@@ -510,6 +522,9 @@ func (a *TelegramApprover) resolveCallback(data string, userID int64) callbackOu
 	// freeze the whole bot for every chat.
 	select {
 	case pr.resp <- action:
+		if trustDisallowed {
+			return callbackTrustDisallowed
+		}
 		return callbackAccepted
 	default:
 		return callbackStale

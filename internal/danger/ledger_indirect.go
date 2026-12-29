@@ -234,7 +234,7 @@ func stdinSubstFeed(rest []string) bool {
 // command-substitution body emit.
 func substitutionReaderFiles(body, cwd string, written map[string]bool) (files, rewritten []string) {
 	main, _ := normalize(body)
-	tokens, ops, _ := tokenizeMarked(main)
+	tokens, ops, quoted, _ := tokenizeMarkedFull(main)
 	for _, segment := range splitSegments(markLiteralOperators(tokens, ops)) {
 		for _, stage := range splitPipes(segment) {
 			f, r := readerFeedFiles(stage, cwd, written)
@@ -242,7 +242,7 @@ func substitutionReaderFiles(body, cwd string, written map[string]bool) (files, 
 			rewritten = append(rewritten, r...)
 		}
 	}
-	for _, stage := range commandStages(tokens, ops) {
+	for _, stage := range commandStagesQuoted(tokens, ops, quoted) {
 		f, r := readerFeedFiles(stage, cwd, written)
 		files = append(files, f...)
 		rewritten = append(rewritten, r...)

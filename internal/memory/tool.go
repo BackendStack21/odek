@@ -364,7 +364,14 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n-3] + "..."
+	cut := n - 3
+	if cut < 0 {
+		cut = 0
+	}
+	for cut > 0 && s[cut]&0xc0 == 0x80 {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 func (t *MemoryTool) handleAddAtom(content, atomType string, confidence float32) (string, error) {

@@ -202,11 +202,11 @@ func (m *Manager) StartWithOptions(sessionID, command, cwd string, timeout time.
 	if len(command) == 0 || isBlank(command) {
 		return nil, errors.New("bgproc: empty command")
 	}
-	if m.cfg.MaxTimeout > 0 && timeout > m.cfg.MaxTimeout {
-		timeout = m.cfg.MaxTimeout
-	}
 	if timeout < 0 {
 		timeout = 0
+	}
+	if m.cfg.MaxTimeout > 0 && (timeout == 0 || timeout > m.cfg.MaxTimeout) {
+		timeout = m.cfg.MaxTimeout
 	}
 
 	cmd, followUp, err := m.buildCommand(command, cwd, wrap)
