@@ -210,9 +210,6 @@ func (c *Client) httpCall(ctx context.Context, method string, params json.RawMes
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if method == "initialize" && resp.StatusCode == http.StatusOK {
-		c.captureSessionID(resp)
-	}
 
 	maxResp := c.maxResponseBytes
 	if maxResp <= 0 {
@@ -228,18 +225,26 @@ func (c *Client) httpCall(ctx context.Context, method string, params json.RawMes
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("http %d: %s", resp.StatusCode, truncateForError(body, 512))
 	}
+	var out json.RawMessage
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/event-stream") {
-		return c.matchSSEFrame(body, id)
+		out, err = c.matchSSEFrame(body, id)
+	} else {
+		var r response
+		if uerr := json.Unmarshal(body, &r); uerr != nil {
+			return nil, fmt.Errorf("parse response: %w", uerr)
+		}
+		// matchedResult verifies the id first: a mismatched-id or notification
+		// frame carrying an error object must not be accepted as this call's
+		// answer (the error text could otherwise be spoofed by the server).
+		out, err = c.matchedResult(r, id)
 	}
-
-	var r response
-	if err := json.Unmarshal(body, &r); err != nil {
-		return nil, fmt.Errorf("parse response: %w", err)
+	if err != nil {
+		return nil, err
 	}
-	// matchedResult verifies the id first: a mismatched-id or notification
-	// frame carrying an error object must not be accepted as this call's
-	// answer (the error text could otherwise be spoofed by the server).
-	return c.matchedResult(r, id)
+	if method == "initialize" {
+		c.captureSessionID(resp)
+	}
+	return out, nil
 }
 
 // mcpSessionIDHeader is the Streamable HTTP session header: a server may
@@ -268,10 +273,15 @@ func (c *Client) setHTTPHeaders(httpReq *http.Request) {
 }
 
 // captureSessionID records the session id from a successful initialize
-// response. An initialize without the header leaves the client stateless
-// (and clears any id from an earlier initialize); an id that is not visible
-// ASCII, as the transport requires, is ignored.
+// response on the configured server's origin. A cross-origin redirected
+// response must never set a session id that subsequent requests would pair
+// with the server's Authorization token.
 func (c *Client) captureSessionID(resp *http.Response) {
+	if resp.Request != nil && resp.Request.URL != nil && c.url != "" {
+		if serverURL, err := url.Parse(c.url); err == nil && !sameOrigin(resp.Request.URL, serverURL) {
+			return
+		}
+	}
 	sid := resp.Header.Get(mcpSessionIDHeader)
 	if !validMCPSessionID(sid) {
 		sid = ""
@@ -385,26 +395,48 @@ func (c *Client) httpNotify(ctx context.Context, method string) error {
 // event, data: lines are joined with "\n" (spec behavior); events are
 // separated by blank lines; comment/event/id field lines are ignored. A
 // trailing unterminated event still yields its accumulated data.
+// Scans body in place so a newline-dense payload cannot amplify memory via
+// strings.Split.
 func sseFrames(body []byte) []string {
 	var frames []string
-	var data []string
+	var buf bytes.Buffer
+	hasData := false
 	flush := func() {
-		if len(data) > 0 {
-			frames = append(frames, strings.Join(data, "\n"))
-			data = nil
+		if hasData {
+			frames = append(frames, buf.String())
+			buf.Reset()
+			hasData = false
 		}
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if line == "" {
+	rem := body
+	for len(rem) > 0 {
+		var line []byte
+		if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+			rem = nil
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if len(line) == 0 {
 			flush()
 			continue
 		}
-		d, ok := strings.CutPrefix(line, "data:")
-		if !ok {
+		if !bytes.HasPrefix(line, []byte("data:")) {
 			continue
 		}
-		data = append(data, strings.TrimPrefix(d, " "))
+		d := line[len("data:"):]
+		if len(d) > 0 && d[0] == ' ' {
+			d = d[1:]
+		}
+		if hasData {
+			buf.WriteByte('\n')
+		}
+		buf.Write(d)
+		hasData = true
 	}
 	flush()
 	return frames

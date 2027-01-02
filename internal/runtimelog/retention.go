@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/BackendStack21/odek/internal/pathutil"
 )
 
 // Prune removes timestamp-expired records from the current log and backup.
@@ -102,6 +104,9 @@ func PreviewAtStartup(ctx context.Context, opts Options) (int, error) {
 	if opts.Path == "" {
 		return 0, nil
 	}
+	if expanded, err := pathutil.ExpandHome(opts.Path); err == nil {
+		opts.Path = expanded
+	}
 	opts = retentionPolicy(opts)
 	if opts.MaxAgeHours == 0 {
 		return 0, nil
@@ -115,6 +120,9 @@ func PreviewAtStartup(ctx context.Context, opts Options) (int, error) {
 func PruneAtStartup(ctx context.Context, opts Options) (int, error) {
 	if opts.Path == "" {
 		return 0, nil
+	}
+	if expanded, err := pathutil.ExpandHome(opts.Path); err == nil {
+		opts.Path = expanded
 	}
 	opts = retentionPolicy(opts)
 	removed := 0

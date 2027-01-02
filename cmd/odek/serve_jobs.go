@@ -272,12 +272,16 @@ func handleJobOutput(store *session.Store, mgr *bgproc.Manager) http.HandlerFunc
 			}
 			since = n
 		}
+		const maxJobOutputLimit = 1 << 20 // 1 MiB cap per output poll
 		limit := bgOutputChunkBytes
 		if v := r.URL.Query().Get("limit"); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil || n <= 0 {
 				http.Error(w, "invalid limit", http.StatusBadRequest)
 				return
+			}
+			if n > maxJobOutputLimit {
+				n = maxJobOutputLimit
 			}
 			limit = n
 		}

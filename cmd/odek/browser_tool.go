@@ -244,9 +244,13 @@ func (t *browserTool) doNavigate(rawURL string) (string, error) {
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 
 	// Security: classify and check browser operation
+	safeURL := parsedURL.Redacted()
 	risk := ssrfClassifyURL(rawURL)
+	if parsedURL.User != nil && risk == danger.NetworkEgress {
+		risk = danger.NetworkUpload
+	}
 	if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
-		Name: "browser", Resource: rawURL, Risk: risk,
+		Name: "browser", Resource: safeURL, Risk: risk,
 	}, t.trustedClasses); err != nil {
 		return jsonError(err.Error())
 	}
@@ -255,22 +259,22 @@ func (t *browserTool) doNavigate(rawURL string) (string, error) {
 	if err != nil {
 		// Wrap network/TLS errors as untrusted: x509 errors can contain
 		// attacker-controlled SAN text, and dial errors can expose internal IPs.
-		msg := fmt.Sprintf("cannot fetch %q: %v", rawURL, err)
-		return jsonError(wrapUntrusted(t.toolCtx(), rawURL, msg))
+		msg := fmt.Sprintf("cannot fetch %q: %v", safeURL, err)
+		return jsonError(wrapUntrusted(t.toolCtx(), safeURL, msg))
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024)) // 10MB cap
 	if err != nil {
 		msg := fmt.Sprintf("cannot read response: %v", err)
-		return jsonError(wrapUntrusted(t.toolCtx(), rawURL, msg))
+		return jsonError(wrapUntrusted(t.toolCtx(), safeURL, msg))
 	}
 
 	html := string(body)
 	// Use the post-redirect URL for attribution and relative-link resolution.
-	finalURL := rawURL
+	finalURL := safeURL
 	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = resp.Request.URL.String()
+		finalURL = resp.Request.URL.Redacted()
 	}
 	snap := parseHTML(t.toolCtx(), html, finalURL, resp.StatusCode)
 

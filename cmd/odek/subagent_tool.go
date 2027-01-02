@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -128,6 +129,10 @@ type delegateTasksTool struct {
 	// stamped into every spawned task file so a child's cap cannot be
 	// escaped by delegating again. Empty = no inherited cap (top-level run).
 	selfMaxRisk string
+
+	// telegramChatID, when non-zero, is stamped into every spawned task file
+	// so children enforce the parent Telegram chat's media read scope.
+	telegramChatID int64
 
 	// eventMu/emitEventFn carry the runtime event emitter injected by
 	// odek.New (SetEventEmitter); used to surface child denials as
@@ -362,6 +367,10 @@ func (t *delegateTasksTool) Call(args string) (string, error) {
 	emitFn := t.emitEventFn
 	t.eventMu.Unlock()
 
+	// Snapshot the parent session id once so a mid-batch session switch
+	// cannot split artifact directory creation from registry registration.
+	sessionID := t.getSessionID()
+
 	for i, task := range input.Tasks {
 		// Task id is minted HERE (not inside runTask) so the per-task
 		// artifact dir can be created serially and correlated with the id
@@ -376,7 +385,7 @@ func (t *delegateTasksTool) Call(args string) (string, error) {
 		// serial keeps 0700 semantics obvious) and captured by the goroutine.
 		// Skipped entirely when no artifacts root is wired (bare-struct tests).
 		if t.artifactsRoot != "" {
-			if d, dirErr := taskArtifactDir(t.artifactsRoot, t.getSessionID(), taskID); dirErr == nil {
+			if d, dirErr := taskArtifactDir(t.artifactsRoot, sessionID, taskID); dirErr == nil {
 				dirs[i] = d
 			}
 		}
@@ -481,7 +490,7 @@ func (t *delegateTasksTool) Call(args string) (string, error) {
 		// (aliased) ids through the registry, so an aliased duplicate must
 		// already be registered or the artifacts line advertises the plain
 		// id and artifact_read resolves it to the WRONG task's bytes.
-		notes := registerSessionTaskArtifacts(t.getSessionID(), r, dirs[i], i, taskIDs[i])
+		notes := registerSessionTaskArtifacts(sessionID, r, dirs[i], i, taskIDs[i])
 		buf.WriteString(formatTaskResultDetailed(r, i, t.artifactReadAvailable, taskIDs[i], dirs[i]))
 		// ambiguity notes render after the artifacts block, same shape as
 		// the pre-aliasing output.
@@ -596,6 +605,7 @@ func (t *delegateTasksTool) runTaskWithModelDone(taskIdx int, taskID, goal, task
 	}
 	task.BaseURL = t.baseURL
 	task.Tools, task.Sandbox = t.childPosture()
+	task.TelegramChatID = t.telegramChatID
 	if err := json.NewEncoder(taskFile).Encode(task); err != nil {
 		taskFile.Close()
 		os.Remove(taskPath)
@@ -610,12 +620,26 @@ func (t *delegateTasksTool) runTaskWithModelDone(taskIdx int, taskID, goal, task
 		"--quiet",
 		"--stream",
 	)
-	// WaitDelay bounds the post-exit I/O drain: a killed child's orphaned
-	// grandchildren (e.g. a backgrounded sleep) inherit stdout/stderr and
-	// hold the pipes open, which would otherwise hang cmd.Wait (its
-	// stderr copy goroutine waits for EOF) past the cancel. 1s after the
-	// process exits, exec closes the pipes and Wait returns ErrWaitDelay;
-	// result framing then falls through to the ctx-based status.
+	// Isolate the sub-agent in its own process group and send SIGTERM on
+	// cancellation so odek subagent's signal handler runs agent.Close(),
+	// sandbox cleanup, background job shutdown, and MCP teardown before
+	// WaitDelay escalates to SIGKILL.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	// WaitDelay bounds the post-cancel grace and post-exit I/O drain: if the
+	// child does not exit cleanly after SIGTERM (or orphaned grandchildren
+	// inherit stdout/stderr and hold the pipes open), exec escalates to
+	// SIGKILL, closes the pipes, and Wait returns ErrWaitDelay; result
+	// framing then falls through to the ctx-based status.
 	cmd.WaitDelay = subagentWaitDelay
 
 	// Parent-owned pipe: cmd.StdoutPipe() puts the reader in
@@ -748,6 +772,11 @@ func (t *delegateTasksTool) runTaskWithModelDone(taskIdx int, taskID, goal, task
 	}()
 
 	waitErr := cmd.Wait()
+	// Reap any surviving grandchildren in the child's process group (e.g.
+	// backgrounded commands spawned before timeout or cancellation).
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	// Child is gone. Prefer letting the scanner observe EOF from the
 	// child's write-end close so a fast result is not dropped. Force-close
 	// the parent read end only if the scanner is still blocked (a
@@ -1245,6 +1274,8 @@ type taskEnvelope struct {
 	// container posture; the child enforces them on top of its own config.
 	Tools   *taskToolsPosture   `json:"tools,omitempty"`
 	Sandbox *taskSandboxPosture `json:"sandbox,omitempty"`
+	// TelegramChatID propagates the parent Telegram chat's media scope.
+	TelegramChatID int64 `json:"telegram_chat_id,omitempty"`
 }
 
 // subagentProtocolV2 is the telemetry protocol version stamped into task

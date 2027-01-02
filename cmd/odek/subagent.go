@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/BackendStack21/odek"
@@ -752,6 +753,9 @@ type taskFileSpec struct {
 	// Dockerfile content hash, so they cannot cover different content).
 	Tools   *taskToolsPosture   `json:"tools,omitempty"`
 	Sandbox *taskSandboxPosture `json:"sandbox,omitempty"`
+	// TelegramChatID binds the child's native file tools to a single Telegram
+	// chat's media scope when spawned from a Telegram turn.
+	TelegramChatID int64 `json:"telegram_chat_id,omitempty"`
 }
 
 // decodeTaskFileSpec parses task-file bytes into a taskFileSpec.
@@ -817,6 +821,7 @@ func subagentCmd(args []string) error {
 	var taskBaseURL string                  // parent-selected provider base URL
 	var taskToolsPost *taskToolsPosture     // parent's effective tool allow-list
 	var taskSandboxPost *taskSandboxPosture // parent's container posture + granted approvals
+	var taskTelegramChatID int64            // parent Telegram chat media scope (0 = non-Telegram)
 	var telemetry *subagentTelemetryWriter  // protocol-2 lifecycle records (nil = off)
 	protocol2 := false                      // framed result mode
 	if hasTaskFile {
@@ -859,6 +864,7 @@ func subagentCmd(args []string) error {
 		taskBaseURL = taskSpec.BaseURL
 		taskToolsPost = taskSpec.Tools
 		taskSandboxPost = taskSpec.Sandbox
+		taskTelegramChatID = taskSpec.TelegramChatID
 		// Only delete the task file if the parent wrote it into an odek temp
 		// directory. This prevents `odek subagent --task /path/to/user/file`
 		// from reading and then deleting an arbitrary file.
@@ -1030,6 +1036,7 @@ func subagentCmd(args []string) error {
 	sm := newSkillManagerFromResolved(resolved)
 	subTcfg := toolConfigFromResolved(resolved)
 	subTcfg.SelfTrust = effectiveTrustLevel
+	subTcfg.TelegramChatID = taskTelegramChatID
 	tools := builtinTools(resolved.Dangerous, sm, nil, resolved.MaxConcurrency, resolved.APIKey, subTcfg, nil)
 
 	// Background commands: session key falls back to a process-local id —
@@ -1112,8 +1119,8 @@ func subagentCmd(args []string) error {
 	softCtx, softCancel := context.WithTimeout(context.Background(), time.Duration(cfg.timeout)*time.Second-finalizationWindow)
 	defer softCancel()
 
-	// Signal handling (for user-initiated cancellation)
-	sigCtx, sigCancel := signal.NotifyContext(hardCtx, os.Interrupt)
+	// Signal handling (for user-initiated cancellation and parent graceful stop)
+	sigCtx, sigCancel := signal.NotifyContext(hardCtx, os.Interrupt, syscall.SIGTERM)
 	defer sigCancel()
 
 	// Human-readable progress goes to stderr
@@ -1222,8 +1229,12 @@ func subagentCmd(args []string) error {
 	}()
 
 	// Run
+	runCtx := sigCtx
+	if taskTelegramChatID != 0 {
+		runCtx = withTelegramMediaChat(runCtx, taskTelegramChatID)
+	}
 	start := time.Now()
-	_, allMessages, err := agent.RunWithMessages(sigCtx, []session.Message{
+	_, allMessages, err := agent.RunWithMessages(runCtx, []session.Message{
 		{Role: "system", Content: systemMsg},
 		{Role: "user", Content: prompt},
 	})

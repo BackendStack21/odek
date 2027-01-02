@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -76,23 +77,49 @@ func ensurePlansDir(chatID int64) (string, error) {
 	return dir, nil
 }
 
-// readPlanFile reads a plan file after verifying it is within the size cap.
+// openPlanRegular opens a plan file without following a final symlink or
+// blocking on a FIFO, and verifies it is a regular file.
+func openPlanRegular(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, fmt.Errorf("plan file %q is not a regular file", filepath.Base(path))
+	}
+	return f, info, nil
+}
+
+// readPlanFile reads a plan file after verifying it is a regular file within the size cap.
 func readPlanFile(path string) ([]byte, error) {
-	info, err := os.Stat(path)
+	f, info, err := openPlanRegular(path)
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
 	if info.Size() > maxPlanBytes {
 		return nil, fmt.Errorf("plan file %q is too large (%d bytes, max %d)", filepath.Base(path), info.Size(), maxPlanBytes)
 	}
-	return os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(f, maxPlanBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxPlanBytes {
+		return nil, fmt.Errorf("plan file %q is too large (max %d bytes)", filepath.Base(path), maxPlanBytes)
+	}
+	return data, nil
 }
 
 // readPlanPreview reads the first few kilobytes of a plan file for the plan
-// list preview. It does not load arbitrarily large files just to extract the
-// first line.
+// list preview. It does not load arbitrarily large files or block on FIFOs.
 func readPlanPreview(path string, maxLen int) (string, error) {
-	f, err := os.Open(path)
+	f, _, err := openPlanRegular(path)
 	if err != nil {
 		return "", err
 	}

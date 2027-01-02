@@ -22,7 +22,7 @@ export const CODE_COPIED_LABEL = icon('check') + '<span>Copied</span>';
 // backslashes, /api/*, and ?token= are rejected — render as plain text.
 function hrefLooksInternal(u) {
   if (/[?&]token=/i.test(u)) return true;
-  if (/^(?:https?:|mailto:)/i.test(u)) return false;
+  if (/^(?:https?:\/\/|mailto:)/i.test(u)) return false;
   const path = String(u || '').split(/[?#]/)[0];
   return /(^|\/)api(?:\/|$)/i.test(path);
 }
@@ -34,7 +34,7 @@ export function isSafeHref(url) {
   if (lower.startsWith('javascript:') || lower.startsWith('data:') ||
       lower.startsWith('vbscript:') || lower.startsWith('blob:')) return false;
   if (u.startsWith('//')) return false;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(u) && !/^(https?:|mailto:)/i.test(u)) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u) && !/^(https?:\/\/|mailto:)/i.test(u)) return false;
   if (hrefLooksInternal(u)) return false;
   if (/%[0-9a-f]{2}/i.test(u)) {
     try {
@@ -43,7 +43,7 @@ export function isSafeHref(url) {
       return false;
     }
   }
-  return /^(https?:|mailto:|#|\.\/|\.\.\/|\/)/i.test(u);
+  return /^(https?:\/\/|mailto:|#|\.\/|\.\.\/|\/)/i.test(u);
 }
 
 const WORD_CHAR = /[A-Za-z0-9]/;

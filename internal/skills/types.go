@@ -70,6 +70,11 @@ type Skill struct {
 	// skill name. A flagged name is withheld from the system-prompt catalog.
 	// Recomputed on every reload, never persisted.
 	NameFlagged bool `json:"-"`
+
+	// contentSHA256 holds the SHA-256 hex digest of the SKILL.md bytes that
+	// were actually parsed during scanDir/scanDirCached, so promotion checks
+	// verify the parsed bytes without reopening the path.
+	contentSHA256 string
 }
 
 // SkillSource identifies where a skill was loaded from.

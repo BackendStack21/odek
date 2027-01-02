@@ -2038,7 +2038,7 @@ func (e *Engine) startDigestSideCall(parent context.Context, start int, dropped 
 	}
 	prev := e.compactDigest
 	e.compactMu.Lock()
-	if e.digestInFlight {
+	if e.digestInFlight || e.pendingDigestReady {
 		e.digestDirty = true
 		e.compactMu.Unlock()
 		return false
@@ -2838,7 +2838,7 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 	defer func() { e.maxIter = configuredMaxIter }()
 	if max := e.budgetLimits.MaxRuntimeSeconds; max > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadlineCause(ctx, startTime.Add(time.Duration(max)*time.Second), &budget.Error{Limit: budget.LimitRuntime, Observed: max, Maximum: max})
+		ctx, cancel = context.WithDeadlineCause(ctx, startTime.Add(budget.RuntimeDuration(max)), &budget.Error{Limit: budget.LimitRuntime, Observed: max, Maximum: max})
 		defer cancel()
 	}
 	messages = in
@@ -3507,7 +3507,12 @@ func (e *Engine) runLoop(ctx context.Context, in []session.Message) (answer stri
 		cancelTool := func() {}
 		if d, limited := e.budget.RemainingRuntime(); limited {
 			if d <= 0 {
-				return e.budgetExceeded(ctx, messages, e.budget.CheckRuntime(), i+1)
+				berr := e.budget.CheckRuntime()
+				if berr == nil {
+					maxSec := e.budgetLimits.MaxRuntimeSeconds
+					berr = &budget.Error{Limit: budget.LimitRuntime, Observed: maxSec, Maximum: maxSec}
+				}
+				return e.budgetExceeded(ctx, messages, berr, i+1)
 			}
 			var cancel context.CancelFunc
 			toolCtx, cancel = context.WithTimeout(ctx, d)
@@ -4865,8 +4870,13 @@ func classifyToolCallCtx(ctx context.Context, name, args string) (danger.RiskCla
 		switch p.Action {
 		case "navigate":
 			// The tool classifies the destination: internal, loopback and
-			// metadata hosts are system_write there, so the card must match.
-			return worstRisk(danger.NetworkEgress, danger.ClassifyURL(p.URL)), p.URL
+			// metadata hosts are system_write there, and URL userinfo turns
+			// the request into credentialed network_upload.
+			risk := worstRisk(danger.NetworkEgress, danger.ClassifyURL(p.URL))
+			if danger.URLHasUserinfo(p.URL) {
+				risk = worstRisk(risk, danger.NetworkUpload)
+			}
+			return risk, danger.RedactURLUserinfo(p.URL)
 		case "snapshot":
 			// Reads the already-loaded page; nothing is fetched.
 			return danger.Safe, "browser snapshot"
@@ -4878,8 +4888,8 @@ func classifyToolCallCtx(ctx context.Context, name, args string) (danger.RiskCla
 			return danger.NetworkEgress, args
 		}
 	case "http_request":
-		// A mutating method or a credential-bearing header is an upload,
-		// as for the curl equivalent; unreadable arguments fail closed.
+		// A mutating method, credential-bearing header, or URL userinfo is an
+		// upload, as for the curl equivalent; unreadable arguments fail closed.
 		var p struct {
 			URL     string            `json:"url"`
 			Method  string            `json:"method"`
@@ -4888,7 +4898,13 @@ func classifyToolCallCtx(ctx context.Context, name, args string) (danger.RiskCla
 		if err := json.Unmarshal([]byte(args), &p); err != nil {
 			return danger.NetworkUpload, args
 		}
-		return worstRisk(danger.HTTPRequestClass(p.Method, p.Headers), danger.ClassifyURL(p.URL)), args
+		risk := worstRisk(danger.HTTPRequestClass(p.Method, p.Headers), danger.ClassifyURL(p.URL))
+		res := args
+		if danger.URLHasUserinfo(p.URL) {
+			risk = worstRisk(risk, danger.NetworkUpload)
+			res = strings.ReplaceAll(args, p.URL, danger.RedactURLUserinfo(p.URL))
+		}
+		return risk, res
 	case "delegate_tasks":
 		// Spawning sub-agents is a trust-mutating operation: a compromised or
 		// prompt-injected parent can use it to escape its own approval gate by

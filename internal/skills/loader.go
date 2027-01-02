@@ -425,12 +425,10 @@ func selectSkills(projectDir, userDir string, dirs []string, scan func(string) [
 		for _, s := range scan(dir) {
 			if projectDir != "" && dir == projectDir {
 				// Project-dir skills are distrusted (markProjectSkill) UNLESS
-				// the operator promoted this exact content: the promotion is
-				// anchored in the trusted user-dir registry, not the
-				// attacker-controllable project frontmatter. The hash is
-				// taken from the file actually loaded, never from a path
-				// derived from the (attacker-chosen) frontmatter name.
-				if data, err := os.ReadFile(s.Source.Path); err != nil || !isPromotedContent(userDir, s.Name, data) {
+				// the operator promoted this exact content: verify the hash
+				// captured from the single bounded regular-file read that
+				// produced s, avoiding any TOCTOU re-open of s.Source.Path.
+				if !isPromotedHash(userDir, s.Name, s.contentSHA256) {
 					markProjectSkill(&s)
 				}
 			}
@@ -511,7 +509,11 @@ func scanDir(dir string) []Skill {
 		if info, err := os.Lstat(skillPath); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		s := parseSkillFile(skillPath)
+		data, err := readSkillFileRegular(skillPath)
+		if err != nil {
+			continue
+		}
+		s := parseSkillContent(string(data), skillPath)
 		if s == nil {
 			continue
 		}
@@ -519,6 +521,7 @@ func scanDir(dir string) []Skill {
 			Dir:  dir,
 			Path: skillPath,
 		}
+		s.contentSHA256 = sha256Hex(data)
 		skills = append(skills, *s)
 	}
 	return skills

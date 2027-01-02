@@ -181,7 +181,9 @@ func tagLookalikeAt(rest string, includeInput bool) bool {
 	if !ok {
 		return false
 	}
+	closing := false
 	if r == '/' {
+		closing = true
 		if r, ok = next(); !ok {
 			return false
 		}
@@ -211,8 +213,9 @@ func tagLookalikeAt(rest string, includeInput bool) bool {
 	if (n == 0 && skips == skipsBefore) || !secondWord {
 		return false
 	}
-	// A real tag continues with its nonce ('_' / digits / hex), closes, or
-	// ends; a longer hyphenated or lettered name is a different word.
+	// A real tag continues with its nonce ('_' / digits / hex), attributes
+	// after whitespace, closes, or ends; a longer hyphenated or lettered name
+	// like `<untrusted-content-policy>` is a different word.
 	skipsBeforeTail := skips
 	r, ok = next()
 	if spaced {
@@ -222,5 +225,11 @@ func tagLookalikeAt(rest string, includeInput bool) bool {
 		adjacent := ok && skips == skipsBeforeTail && (r == '>' || r == '_' || unicode.IsDigit(r))
 		return adjacent || (n > 0 && (!ok || r == '>' || r == '_' || unicode.IsDigit(r)))
 	}
-	return !ok || (!tagWordRune(r) || unicode.IsDigit(r)) && r != '-'
+	if !ok || skips > skipsBeforeTail {
+		return true
+	}
+	if closing && r == '-' {
+		return true
+	}
+	return (!tagWordRune(r) || unicode.IsDigit(r)) && r != '-'
 }

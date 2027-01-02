@@ -132,10 +132,11 @@ func providerFailureSummary(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timed out"
 	}
-	msg := strings.TrimSpace(err.Error())
+	msg := strings.TrimSpace(redact.RedactSecrets(err.Error()))
 	if i := strings.IndexAny(msg, "\r\n"); i >= 0 {
 		msg = msg[:i]
 	}
+	msg = danger.SanitizeInline(msg)
 	if len(msg) > 160 {
 		msg = msg[:160]
 	}
@@ -145,11 +146,11 @@ func providerFailureSummary(err error) string {
 // sendTurnFailure sends the error frame for a failed turn. A provider failure
 // is phrased for a person (no "iteration N:" prefix, no "[retryable]" tag)
 // and marked phrased, so clients show it as sent instead of rewriting it;
-// anything else is sent as the error reads. The error itself still reaches
-// the run record, events and logs unchanged.
+// anything else is sent redacted. The error itself still reaches the run
+// record, events and logs unchanged.
 func sendTurnFailure(send func(map[string]any), err error) {
 	diagnostics.Warning("serve", "request_rejected", nil)
-	frame := map[string]any{"type": "error", "message": err.Error()}
+	frame := map[string]any{"type": "error", "message": redact.RedactSecrets(err.Error())}
 	if desc, ok := llmclient.DescribeFailure(err); ok {
 		frame["message"], frame["phrased"] = desc, true
 	}
@@ -605,9 +606,6 @@ func serveCmd(args []string) error {
 		ToolsDisabled:         toolsDisabled,
 		TrustedProxies:        trustedProxies,
 	})
-	if err := approveProjectSandbox(resolved, os.Stdin, os.Stdout); err != nil {
-		return err
-	}
 	// Serve mode default-on for sandbox: the Web UI surface is the
 	// largest blast radius (browser-driven tool calls, untrusted-page
 	// fetches), and the user opted into a long-running process. The opt-outs
@@ -624,6 +622,9 @@ func serveCmd(args []string) error {
 		fmt.Fprintln(os.Stderr, "odek serve: sandbox enabled by default (run with --no-sandbox to disable)")
 	}
 	resolved.Sandbox = sandboxOn
+	if err := approveProjectSandbox(resolved, os.Stdin, os.Stdout); err != nil {
+		return err
+	}
 	systemMessage := buildSystemPrompt(resolved)
 
 	// Build sandbox config from resolved settings (serve)
@@ -1708,14 +1709,19 @@ func (a *wsTurnAnnotator) wrap(send func(map[string]any)) func(map[string]any) {
 // ── WebSocket Handler ──────────────────────────────────────────────────
 
 func handleWS(store *session.Store, resources *resource.Registry, resolved config.ResolvedConfig, system string, state *serveState, conn *golangws.Conn) {
-	// Release the connection slot acquired by wsHandshakeWithLimits. This runs
-	// after the handler exits, whether normally or via panic/close.
-	defer func() {
-		select {
-		case <-wsConnSem:
-		default:
-		}
-	}()
+	// Release the connection slot acquired by wsHandshakeWithLimits. Wrapped in
+	// sync.Once so normal disconnect can release the slot before end-of-session
+	// memory extraction, while defers still cover panics and early exits.
+	var releaseSlotOnce sync.Once
+	releaseWSSlot := func() {
+		releaseSlotOnce.Do(func() {
+			select {
+			case <-wsConnSem:
+			default:
+			}
+		})
+	}
+	defer releaseWSSlot()
 	// Track the live connection for /api/health and pong info payloads.
 	atomic.AddInt64(&serveWSConnections, 1)
 	defer atomic.AddInt64(&serveWSConnections, -1)
@@ -1788,7 +1794,7 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 		return writeWSJSONErr(conn, v)
 	}, &deltas, true, connInfo.currentSessionID)
 	if err != nil {
-		writeWSError(conn, fmt.Sprintf("agent: %v", err))
+		writeWSError(conn, fmt.Sprintf("agent: %s", redact.RedactSecrets(err.Error())))
 		return
 	}
 
@@ -1837,13 +1843,21 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 	// sandboxCleanup is the primary cleanup path for the Docker container.
 	// newServeAgent does NOT pass SandboxCleanup to odek.New (to avoid a
 	// double docker rm -f), so agent.Close() does not destroy the container —
-	// this defer is the sole cleanup owner.
-	if sandboxCleanup != nil {
-		defer sandboxCleanup()
+	// this cleanup is the sole owner. Wrap sandbox and MCP teardown in
+	// sync.Once so normal disconnect releases containers and child processes
+	// before synchronous end-of-session memory extraction runs.
+	var cleanupExtOnce sync.Once
+	cleanupExternalResources := func() {
+		cleanupExtOnce.Do(func() {
+			if mcpCleanup != nil {
+				mcpCleanup()
+			}
+			if sandboxCleanup != nil {
+				sandboxCleanup()
+			}
+		})
 	}
-	if mcpCleanup != nil {
-		defer mcpCleanup()
-	}
+	defer cleanupExternalResources()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
@@ -2176,10 +2190,23 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 			}
 		}
 
-		// Validate thinking before mutating conv.sess so a rejected prompt
-		// cannot detach/switch the connection's active session.
+		// Validate thinking, prompt size, limits, and recovery fields before
+		// mutating conv.sess so a rejected prompt cannot detach/switch the
+		// connection's active session.
 		if _, _, err := resolveServeThinking(msg.Thinking); err != nil {
 			writeWSJSON(conn, map[string]any{"type": "error", "message": err.Error()})
+			continue
+		}
+		if len(msg.Content) > maxPromptBytes {
+			writeWSJSON(conn, map[string]any{"type": "error", "message": "prompt exceeds maximum size"})
+			continue
+		}
+		if _, err := msg.Limits.resolve(resolved.Limits); err != nil {
+			writeWSJSON(conn, map[string]any{"type": "error", "message": err.Error()})
+			continue
+		}
+		if (msg.RecoveryRevision == nil) != (msg.RecoveryGeneration == "") || (msg.RecoveryRevision != nil && msg.SessionID == "" && conv.sess == nil) {
+			writeWSJSON(conn, map[string]any{"type": "error", "message": "recovery requires a session, revision and generation"})
 			continue
 		}
 
@@ -2226,14 +2253,13 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 		// Create a cancelable context for this prompt (so POST /api/cancel can abort it).
 		// Derived from connCtx so a disconnect also aborts the running prompt.
 		promptCtx, promptCancel := context.WithCancel(connCtx)
-		// Approval waits are ctx-blind: wsApprover.PromptCommand selects only
-		// on {response, its own cancel channel, timeout} and never observes
-		// promptCtx, so a bare context cancel leaves the loop blocked until
-		// the 60s approval timeout. Compose the approver interrupt into the
-		// cancel func registered by handlePrompt so EVERY cancel path (WS
-		// cancel message, POST /api/cancel) also breaks a pending approval.
-		// Cancel() re-arms, so later prompts on this connection can still
-		// prompt for approval.
+		if approver != nil {
+			approver.SetTurnContext(promptCtx)
+		}
+		// Compose the approver interrupt into the cancel func registered by
+		// handlePrompt so EVERY cancel path (WS cancel message, POST /api/cancel)
+		// breaks pending approvals immediately; SetTurnContext also ensures late
+		// prompts from an unwinding cancelled turn fail fast without blocking.
 		promptCancelWithApproval := func() {
 			promptCancel()
 			if approver != nil {
@@ -2247,8 +2273,11 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 		}
 		connInfo.setLive(effectiveSessionID, true)
 		func() {
-			// Panic-safe Busy pairing.
+			// Panic-safe Busy pairing and turn-context cleanup.
 			defer func() {
+				if approver != nil {
+					approver.ClearTurnContext()
+				}
 				sid := effectiveSessionID
 				if conv.sess != nil {
 					sid = conv.sess.ID
@@ -2268,8 +2297,20 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 		promptCancel()
 	}
 
-	// WebSocket disconnected — hand off any unsaved taint spans and run
-	// end-of-session memory extraction only if this connection ran a turn.
+	// WebSocket disconnected — release sandbox containers, MCP child processes,
+	// and the WS connection slot BEFORE running synchronous end-of-session
+	// memory extraction so disconnect/shutdown cannot leak containers or pin
+	// WS slots behind slow remote LLM calls.
+	cleanupExternalResources()
+	releaseWSSlot()
+	if serveRunsShuttingDown() {
+		// Still persist any unsaved taint state during shutdown, but skip
+		// blocking remote LLM memory extraction so drainServeWork completes.
+		if conv.sess != nil && conv.sess.ID != "" {
+			leaveSessionTaint(store, agent, conv.sess.ID)
+		}
+		return
+	}
 	conv.leave("")
 }
 
@@ -2683,7 +2724,13 @@ func handlePrompt(
 					sendError(send, "total attachment size exceeds 10 MB")
 					return currSess
 				}
-				wrapped = append(wrapped, wrapUntrusted(ctx, "attachment:"+upload.name, "User-uploaded file: "+upload.name+"\nLocal path: "+upload.path))
+				uploadPath := upload.path
+				if resolved.Sandbox && upload.workspace != "" {
+					if rel, err := filepath.Rel(upload.workspace, upload.path); err == nil && !strings.HasPrefix(rel, "..") {
+						uploadPath = filepath.ToSlash(rel)
+					}
+				}
+				wrapped = append(wrapped, wrapUntrusted(ctx, "attachment:"+upload.name, "User-uploaded file: "+upload.name+"\nLocal path: "+uploadPath))
 				continue
 			}
 			if att.Name == "" || att.Content == "" {
@@ -3115,6 +3162,12 @@ func exactLocalOrigin(origin, reqHost string) error {
 	if err != nil {
 		return fmt.Errorf("invalid Origin %q", origin)
 	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("origin %q not allowed (unsupported scheme)", origin)
+	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid Origin %q", origin)
+	}
 	host := u.Hostname()
 	if host != "localhost" && host != "127.0.0.1" && host != "::1" {
 		return fmt.Errorf("origin %q not allowed (only localhost is accepted)", origin)
@@ -3129,17 +3182,17 @@ func originHostMatchesRequest(u *url.URL, reqHost string) bool {
 	if u == nil || reqHost == "" {
 		return false
 	}
+	defaultPort := "80"
+	if strings.EqualFold(u.Scheme, "https") {
+		defaultPort = "443"
+	}
 	originHost := u.Host
 	if u.Port() == "" {
-		port := "80"
-		if strings.EqualFold(u.Scheme, "https") {
-			port = "443"
-		}
-		originHost = net.JoinHostPort(u.Hostname(), port)
+		originHost = net.JoinHostPort(u.Hostname(), defaultPort)
 	}
 	req := reqHost
 	if _, _, err := net.SplitHostPort(req); err != nil {
-		req = net.JoinHostPort(strings.Trim(req, "[]"), "80")
+		req = net.JoinHostPort(strings.Trim(req, "[]"), defaultPort)
 	}
 	return originHost == req
 }
@@ -4136,37 +4189,44 @@ func clientIP(r *http.Request, trustedProxies []string) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if isTrustedProxy(host, trustedProxies) {
+	canonHost := host
+	if ip := net.ParseIP(host); ip != nil {
+		canonHost = ip.String()
+	}
+	if isTrustedProxy(canonHost, trustedProxies) {
 		if fwds := r.Header.Values("X-Forwarded-For"); len(fwds) > 0 {
-			// Key on the LAST entry across all X-Forwarded-For header lines:
-			// with a trusted proxy in the path, the right-most entry of the
-			// final header is the one the trusted proxy appended, while
-			// earlier headers/entries are client-supplied and spoofable.
-			// XFF presence wins even if the first header is empty: never fall
-			// back to X-Real-Ip when any XFF header is present.
-			joined := strings.Join(fwds, ",")
-			var candidate string
-			if i := strings.LastIndex(joined, ","); i >= 0 {
-				candidate = strings.TrimSpace(joined[i+1:])
-			} else {
-				candidate = strings.TrimSpace(joined)
+			// Walk X-Forwarded-For right-to-left past trusted proxies so multi-hop
+			// proxy chains resolve the actual client IP rather than an upstream
+			// proxy, while earlier client-supplied entries before the first
+			// untrusted hop remain ignored. XFF presence wins even if empty:
+			// never fall back to X-Real-Ip when any XFF header is present.
+			parts := strings.Split(strings.Join(fwds, ","), ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				ip := net.ParseIP(candidate)
+				if ip == nil {
+					return canonHost
+				}
+				canon := ip.String()
+				if i > 0 && isTrustedProxy(canon, trustedProxies) {
+					continue
+				}
+				return canon
 			}
-			if net.ParseIP(candidate) != nil {
-				return candidate
-			}
-			return host
+			return canonHost
 		}
 		if real := strings.TrimSpace(r.Header.Get("X-Real-Ip")); real != "" {
-			if net.ParseIP(real) != nil {
-				return real
+			if ip := net.ParseIP(real); ip != nil {
+				return ip.String()
 			}
 		}
 	}
-	return host
+	return canonHost
 }
 
 // isTrustedProxy reports whether host is in the trusted proxy list. Entries may
-// be exact IPs or CIDR ranges.
+// be exact IPs or CIDR ranges. Single IPs are compared with net.IP.Equal so
+// IPv4-mapped IPv6 and non-canonical IPv6 spellings match reliably.
 func isTrustedProxy(host string, trusted []string) bool {
 	if host == "" {
 		return false
@@ -4180,8 +4240,13 @@ func isTrustedProxy(host string, trusted []string) bool {
 		if entry == host {
 			return true
 		}
-		if _, cidr, err := net.ParseCIDR(entry); err == nil && ip != nil && cidr.Contains(ip) {
-			return true
+		if ip != nil {
+			if entryIP := net.ParseIP(entry); entryIP != nil && entryIP.Equal(ip) {
+				return true
+			}
+			if _, cidr, err := net.ParseCIDR(entry); err == nil && cidr.Contains(ip) {
+				return true
+			}
 		}
 	}
 	return false
@@ -4200,51 +4265,61 @@ type modelLister func(ctx context.Context) ([]listedModel, error)
 
 const maxListedModels = 256
 
-// newServeModelLister lists models from the bound provider once per process
-// (5s bound). Failure yields an empty catalog; the handler still emits the
-// configured model.
+// newServeModelLister lists models from the bound provider and caches a
+// successful catalog for the process lifetime (5s bound per attempt). A
+// transient failure is not latched permanently: subsequent requests retry
+// after a short cooldown while returning the configured model in the meantime.
 func newServeModelLister(resolved config.ResolvedConfig) modelLister {
+	const retryCooldown = 15 * time.Second
 	var (
-		once   sync.Once
-		cached []listedModel
+		mu          sync.Mutex
+		fetched     bool
+		lastAttempt time.Time
+		cached      []listedModel
 	)
 	return func(context.Context) ([]listedModel, error) {
-		once.Do(func() {
-			s, err := llmclient.NewSDK(llmclient.Options{
-				Provider:  resolved.Provider,
-				Model:     resolved.Model,
-				APIKey:    resolved.APIKey,
-				BaseURL:   resolved.BaseURL,
-				Providers: resolved.ProviderOverrides(),
-			})
-			if err != nil {
-				return
-			}
-			id := resolved.Provider
-			if id == "" {
-				id = "deepseek"
-			}
-			p, err := s.Provider(id)
-			if err != nil {
-				return
-			}
-			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			models, err := p.ListModels(cctx)
-			if err != nil {
-				return
-			}
-			for _, m := range models {
-				if m.ID == "" {
-					continue
-				}
-				cached = append(cached, listedModel{
-					ID:            m.ID,
-					DisplayName:   m.DisplayName,
-					ContextWindow: m.ContextWindow,
-				})
-			}
+		mu.Lock()
+		defer mu.Unlock()
+		if fetched || (!lastAttempt.IsZero() && time.Since(lastAttempt) < retryCooldown) {
+			return cached, nil
+		}
+		lastAttempt = time.Now()
+		s, err := llmclient.NewSDK(llmclient.Options{
+			Provider:  resolved.Provider,
+			Model:     resolved.Model,
+			APIKey:    resolved.APIKey,
+			BaseURL:   resolved.BaseURL,
+			Providers: resolved.ProviderOverrides(),
 		})
+		if err != nil {
+			return nil, nil
+		}
+		id := resolved.Provider
+		if id == "" {
+			id = "deepseek"
+		}
+		p, err := s.Provider(id)
+		if err != nil {
+			return nil, nil
+		}
+		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		models, err := p.ListModels(cctx)
+		if err != nil {
+			return nil, nil
+		}
+		fetched = true
+		cached = nil
+		for _, m := range models {
+			if m.ID == "" {
+				continue
+			}
+			cached = append(cached, listedModel{
+				ID:            m.ID,
+				DisplayName:   m.DisplayName,
+				ContextWindow: m.ContextWindow,
+			})
+		}
 		return cached, nil
 	}
 }

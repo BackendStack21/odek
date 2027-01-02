@@ -2094,6 +2094,9 @@ func run(args []string) (outcome error) {
 	if err := requireAPIKey(resolved); err != nil {
 		return err
 	}
+	// Surface default-on sandbox intent before project approval so an implicit
+	// Dockerfile.odek is gated interactively at startup instead of failing later.
+	applyImplicitSandboxDefault(&resolved)
 	if err := approveProjectSandbox(resolved, os.Stdin, os.Stdout); err != nil {
 		return err
 	}
@@ -2154,6 +2157,12 @@ func run(args []string) (outcome error) {
 	if err != nil {
 		return err
 	}
+	sandboxOwned := false
+	defer func() {
+		if !sandboxOwned && sandboxCleanup != nil {
+			_ = sandboxCleanup()
+		}
+	}()
 	systemMessage = withSandboxEnvironment(systemMessage, runContainerName)
 	if err := injectCtxFiles(runContainerName, runSandboxed, sandboxCleanup, f.Ctx, cwd); err != nil {
 		return err
@@ -2241,6 +2250,7 @@ func run(args []string) (outcome error) {
 	if err != nil {
 		return err
 	}
+	sandboxOwned = true
 	defer agent.Close()
 	agent.BeginRun("", "")
 	defer finishAgentInvocation(agent, &outcome)
@@ -2852,6 +2862,9 @@ type toolConfig struct {
 	Provider string
 	Model    string
 	BaseURL  string
+	// TelegramChatID, when non-zero, binds spawned sub-agents to this chat's
+	// media read scope so child file tools cannot read other chats' media.
+	TelegramChatID int64
 }
 
 // toolConfigFromResolved builds the toolConfig for builtinTools from a
@@ -2999,6 +3012,7 @@ func builtinTools(dc danger.DangerousConfig, sm *skills.SkillManager, approver d
 			budgetInherit:         subInherit,
 			selfTrust:             selfTrust,
 			selfMaxRisk:           selfMaxRisk,
+			telegramChatID:        tcfg.TelegramChatID,
 			profiles:              tcfg.Profiles,
 			artifactsRoot:         artifactsRoot, // empty ⇒ no artifact dirs created
 			artifactReadAvailable: artifactReadEnabled(tcfg),
@@ -3813,6 +3827,12 @@ func continueCmd(args []string) (outcome error) {
 	if err != nil {
 		return err
 	}
+	sandboxOwned := false
+	defer func() {
+		if !sandboxOwned && sandboxCleanup != nil {
+			_ = sandboxCleanup()
+		}
+	}()
 	systemMessage = withSandboxEnvironment(systemMessage, contContainerName)
 	cwd, _ := os.Getwd()
 	if err := injectCtxFiles(contContainerName, contSandboxed, sandboxCleanup, f.Ctx, cwd); err != nil {
@@ -3888,6 +3908,7 @@ func continueCmd(args []string) (outcome error) {
 	if err != nil {
 		return err
 	}
+	sandboxOwned = true
 	defer agent.Close()
 	agent.BeginRun("", "")
 	defer finishAgentInvocation(agent, &outcome)

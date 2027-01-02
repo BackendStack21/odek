@@ -76,13 +76,14 @@ func TrustBoost(sourceClass string) float32 {
 }
 
 // IsTaintedSourceClass reports whether a source class originates outside the
-// trust boundary.
+// trust boundary. Uses a fail-closed allowlist matching TrustBoost so any
+// unknown, empty, or newly introduced source class defaults to tainted.
 func IsTaintedSourceClass(sourceClass string) bool {
 	switch sourceClass {
-	case SourceToolOutput, SourceFileRead, SourceWeb, SourceMCP, SourceSubagent, SourceAgentGenerated, SourceInferred:
-		return true
-	default:
+	case SourceUserSaid, SourceUserApproved:
 		return false
+	default:
+		return true
 	}
 }
 

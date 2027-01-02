@@ -2170,8 +2170,12 @@ func denyArgvComposerFeed(upstream [][]string, sink []string, dc *denyCtx, depth
 		// An oversized composition cannot be scanned in bounded time.
 		return true
 	}
+	shellParallel := parallelUsesShell(sink)
 	for _, composed := range comps {
 		if denyStage(composed, dc, depth+1) {
+			return true
+		}
+		if shellParallel && denyScan(strings.Join(composed, " "), dc, depth+1) {
 			return true
 		}
 	}

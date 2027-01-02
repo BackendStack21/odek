@@ -732,12 +732,24 @@ func (sm *SessionManager) resumeSession(chatID int64, sessionID string, archived
 	return cs, nil
 }
 
+// maxTelegramPruneDays mirrors maintenance.MaxRetentionDays so time.Duration
+// multiplication can never overflow int64 nanoseconds (~292 years).
+const maxTelegramPruneDays = 3650
+
+func clampPruneDays(days int) int {
+	if days <= 0 {
+		return 30
+	}
+	if days > maxTelegramPruneDays {
+		return maxTelegramPruneDays
+	}
+	return days
+}
+
 // PruneSessions deletes sessions belonging to chatID that haven't been
 // updated in `days` days or more. Returns the number of sessions removed.
 func (sm *SessionManager) PruneSessions(chatID int64, days int) (int, error) {
-	if days <= 0 {
-		days = 30
-	}
+	days = clampPruneDays(days)
 	before := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 
 	all, err := sm.Store.List(0)
@@ -746,19 +758,50 @@ func (sm *SessionManager) PruneSessions(chatID int64, days int) (int, error) {
 	}
 
 	activeID := fmt.Sprintf("tg-%d", chatID)
+	sm.Mu.RLock()
+	cachedID := ""
+	if cs := sm.Cache[chatID]; cs != nil {
+		cachedID = cs.SessionID
+	}
+	sm.Mu.RUnlock()
 	removed := 0
 	for _, s := range all {
 		if !sessionIDBelongsToChat(s.ID, chatID) {
 			continue
 		}
+		if s.Pinned || sm.Store.ExecutionLeased(s.ID) {
+			continue
+		}
 		if s.UpdatedAt.Before(before) {
+			if s.ID == activeID || (cachedID != "" && s.ID == cachedID) {
+				lock, _ := sm.saveLocks.LoadOrStore(chatID, new(sync.Mutex))
+				lock.(*sync.Mutex).Lock()
+				// Re-check execution lease under the per-chat lock before deleting
+				// the active session so an active turn cannot lose sticky taint.
+				if sm.Store.ExecutionLeased(s.ID) {
+					lock.(*sync.Mutex).Unlock()
+					continue
+				}
+				err := sm.Store.Delete(s.ID)
+				if err != nil {
+					lock.(*sync.Mutex).Unlock()
+					return removed, fmt.Errorf("delete session %s: %w", s.ID, err)
+				}
+				sm.Mu.Lock()
+				if cs := sm.Cache[chatID]; cs != nil && (cs.SessionID == s.ID || s.ID == activeID) {
+					delete(sm.Cache, chatID)
+				}
+				if sm.gens == nil {
+					sm.gens = make(map[int64]uint64)
+				}
+				sm.gens[chatID]++
+				sm.Mu.Unlock()
+				lock.(*sync.Mutex).Unlock()
+				removed++
+				continue
+			}
 			if err := sm.Store.Delete(s.ID); err != nil {
 				return removed, fmt.Errorf("delete session %s: %w", s.ID, err)
-			}
-			if s.ID == activeID {
-				sm.Mu.Lock()
-				delete(sm.Cache, chatID)
-				sm.Mu.Unlock()
 			}
 			removed++
 		}
@@ -770,9 +813,7 @@ func (sm *SessionManager) PruneSessions(chatID int64, days int) (int, error) {
 // older than `days` days. Returns the number of plan files removed. If the
 // chat's plans directory doesn't exist, returns 0, nil.
 func (sm *SessionManager) PrunePlans(chatID int64, days int) (int, error) {
-	if days <= 0 {
-		days = 30
-	}
+	days = clampPruneDays(days)
 	dir, err := plansDirForChat(chatID)
 	if err != nil {
 		return 0, nil

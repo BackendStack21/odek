@@ -99,9 +99,9 @@ func (t *httpRequestTool) checkRedirect(req *http.Request, via []*http.Request) 
 				req.Header.Del(name)
 			}
 		}
-		if danger.HTTPRequestClass(req.Method, nil) != danger.NetworkEgress {
+		if danger.HTTPRequestClass(req.Method, nil) != danger.NetworkEgress || req.URL.User != nil {
 			return t.dangerousConfig.CheckOperation(danger.ToolOperation{
-				Name: t.Name(), Resource: req.Method + " " + req.URL.String(), Risk: danger.NetworkUpload,
+				Name: t.Name(), Resource: req.Method + " " + req.URL.Redacted(), Risk: danger.NetworkUpload,
 			}, nil)
 		}
 	}
@@ -113,18 +113,18 @@ func (t *httpRequestTool) checkURL(target string) error {
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return fmt.Errorf("url must be an absolute HTTP(S) URL")
 	}
-	return t.dangerousConfig.CheckOperation(danger.ToolOperation{Name: t.Name(), Resource: target, Risk: ssrfClassifyURL(target)}, nil)
+	return t.dangerousConfig.CheckOperation(danger.ToolOperation{Name: t.Name(), Resource: parsed.Redacted(), Risk: ssrfClassifyURL(target)}, nil)
 }
 
 // toolsHTTPRequestResource renders the request for an approval prompt:
-// method, URL and header names. Header values are left out so a credential
-// is never echoed into a prompt or denial message.
+// method, URL and header names. Header values and URL userinfo passwords are
+// left out so credentials are never echoed into a prompt or denial message.
 func toolsHTTPRequestResource(args httpRequestArgs) string {
 	method := strings.ToUpper(strings.TrimSpace(args.Method))
 	if method == "" {
 		method = http.MethodGet
 	}
-	s := method + " " + args.URL
+	s := method + " " + danger.RedactURLUserinfo(args.URL)
 	if len(args.Headers) > 0 {
 		names := make([]string, 0, len(args.Headers))
 		for k := range args.Headers {
@@ -144,14 +144,19 @@ func (t *httpRequestTool) Call(argsJSON string) (string, error) {
 	if args.URL == "" {
 		return jsonError("url is required; use one http_request call per URL")
 	}
-	result := httpRequestResult{URL: args.URL}
+	result := httpRequestResult{URL: danger.RedactURLUserinfo(args.URL)}
 	if err := t.checkURL(args.URL); err != nil {
 		result.Error = err.Error()
 		return jsonResult(result)
 	}
-	// A mutating method or a credential-bearing header is network_upload,
-	// matching the curl equivalent; the destination check above still applies.
-	if risk := danger.HTTPRequestClass(args.Method, args.Headers); risk != danger.NetworkEgress {
+	// A mutating method, credential-bearing header, or URL userinfo is
+	// network_upload, matching the curl equivalent; the destination check above
+	// still applies.
+	risk := danger.HTTPRequestClass(args.Method, args.Headers)
+	if risk == danger.NetworkEgress && danger.URLHasUserinfo(args.URL) {
+		risk = danger.NetworkUpload
+	}
+	if risk != danger.NetworkEgress {
 		if err := t.dangerousConfig.CheckOperation(danger.ToolOperation{
 			Name: t.Name(), Resource: toolsHTTPRequestResource(args), Risk: risk,
 		}, nil); err != nil {
@@ -173,7 +178,7 @@ func (t *httpRequestTool) Call(argsJSON string) (string, error) {
 	req.Header.Set("User-Agent", "odek-http-request/0.1")
 	resp, err := t.client.Do(req)
 	if err != nil {
-		result.Error = wrapUntrusted(t.toolCtx(), args.URL, err.Error())
+		result.Error = wrapUntrusted(t.toolCtx(), danger.RedactURLUserinfo(args.URL), err.Error())
 		return jsonResult(result)
 	}
 	defer resp.Body.Close()
@@ -183,7 +188,7 @@ func (t *httpRequestTool) Call(argsJSON string) (string, error) {
 		n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		result.ContentLength = n
 		if err != nil {
-			result.Error = wrapUntrusted(t.toolCtx(), args.URL, err.Error())
+			result.Error = wrapUntrusted(t.toolCtx(), danger.RedactURLUserinfo(args.URL), err.Error())
 		}
 	}
 	return jsonResult(result)

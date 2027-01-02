@@ -42,10 +42,11 @@ func (p *tuiPrompter) Write(b []byte) (int, error) {
 // and returns the next one, which is a single line.
 func (p *tuiPrompter) Read(b []byte) (int, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if len(p.rest) == 0 {
 		text := strings.TrimSpace(p.text.String())
 		p.text.Reset()
+		p.mu.Unlock()
+
 		id := "startup-" + strconv.FormatInt(p.n.Add(1), 10)
 		// The interface has its own way to tell what can be answered.
 		trust := ""
@@ -72,21 +73,26 @@ func (p *tuiPrompter) Read(b []byte) (int, error) {
 				}
 			},
 		})
+		var rest []byte
 		select {
 		case action := <-answer:
 			p.put(tui.Gone{ID: id})
-			p.rest = []byte("n\n")
+			rest = []byte("n\n")
 			switch action {
 			case "approve":
-				p.rest = []byte("y\n")
+				rest = []byte("y\n")
 			case "trust":
-				p.rest = []byte("t\n")
+				rest = []byte("t\n")
 			}
 		case <-p.ctx.Done():
+			p.put(tui.Gone{ID: id})
 			return 0, io.EOF
 		}
+		p.mu.Lock()
+		p.rest = append(p.rest, rest...)
 	}
 	n := copy(b, p.rest)
 	p.rest = p.rest[n:]
+	p.mu.Unlock()
 	return n, nil
 }

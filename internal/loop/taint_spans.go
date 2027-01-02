@@ -479,7 +479,51 @@ type taintRaw struct {
 	urlHost string // url only: its host
 }
 
-func trimTaintTrailing(s string) string { return strings.TrimRight(s, taintTrailingTrim) }
+func trimTaintTrailing(s string) string {
+	// Keep a trailing ']' when it closes an IPv6 host literal such as
+	// `https://[2001:db8::1]`, where trimming ']' breaks url.Parse.
+	for len(s) > 0 {
+		last := s[len(s)-1]
+		if !strings.ContainsRune(taintTrailingTrim, rune(last)) {
+			break
+		}
+		if last == ']' && strings.Contains(s, "://[") && strings.Count(s, "[") >= strings.Count(s, "]") {
+			break
+		}
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+func taintDefaultPort(scheme string) string {
+	switch scheme {
+	case "http", "ws":
+		return "80"
+	case "https", "wss":
+		return "443"
+	case "ssh":
+		return "22"
+	case "ftp":
+		return "21"
+	}
+	return ""
+}
+
+func canonicalTaintURLPath(u *url.URL) string {
+	raw := u.EscapedPath()
+	if raw == "" {
+		return ""
+	}
+	if unescaped, err := url.PathUnescape(raw); err == nil {
+		raw = unescaped
+	}
+	cleaned := path.Clean("/" + raw)
+	cleaned = strings.TrimRight(cleaned, "/")
+	if cleaned == "" {
+		return ""
+	}
+	return cleaned
+}
 
 // extractTaintURLs returns the URLs in text with their spans.
 func extractTaintURLs(text string) []taintRaw {
@@ -504,10 +548,10 @@ func extractTaintURLs(text string) []taintRaw {
 			continue
 		}
 		hostPort := host
-		if port := u.Port(); port != "" {
+		if port := u.Port(); port != "" && port != taintDefaultPort(scheme) {
 			hostPort = host + ":" + port
 		}
-		p := strings.TrimRight(u.EscapedPath(), "/")
+		p := canonicalTaintURLPath(u)
 		// The link keeps userinfo verbatim: a URL with userinfo is followed
 		// as linked only when that exact userinfo appeared in the content.
 		userinfo := ""
@@ -577,8 +621,11 @@ func extractTaintSpansFrom(text string, env taintEnv, loose, goSource bool) []ta
 		}
 		host := strings.ToLower(text[loc[0]:end])
 		labels := strings.Split(host, ".")
-		if taintFileExtensions[labels[len(labels)-1]] {
-			continue
+		if !loose && taintFileExtensions[labels[len(labels)-1]] {
+			multiTenant := len(labels) >= 2 && taintMultiTenantSuffixes[strings.Join(labels[len(labels)-2:], ".")]
+			if !multiTenant {
+				continue
+			}
 		}
 		out = append(out, taintRaw{kind: taintKindHost, value: host, at: loc[0], end: end})
 	}
@@ -1033,14 +1080,17 @@ func (s *taintSpanStore) observeTrack(messages []session.Message, env taintEnv, 
 	// so the links (which are not persisted) are recorded in the same order
 	// and through the same windows as a full scan records them.
 	type job struct {
+		digest       taintDigest
 		text, source string
 		goSource     bool
 		linksOnly    bool
 	}
 	var jobs []job
 	s.mu.Lock()
-	// From here until the spans are inserted, messages this observe marks
-	// scanned have no spans in the store yet.
+	// From here until the spans are inserted, s.pending > 0 tells concurrent
+	// coverage snapshots that extractions are still in flight. Digests with
+	// pending jobs are added to s.scanned only after insertLocked so a
+	// concurrent taintGate cannot skip an unextracted message.
 	s.pending++
 	gen := s.scanGen
 	if cov.applies && s.seedCov == seedCov && s.env == env && !s.seedCovApplied {
@@ -1096,13 +1146,14 @@ func (s *taintSpanStore) observeTrack(messages []session.Message, env taintEnv, 
 			s.scanned = make(map[taintDigest]struct{})
 			s.bgSkipped = nil
 		}
-		s.scanned[d] = struct{}{}
+		beforeJobs := len(jobs)
 		// A source a verified coverage vouches for has only its links
 		// extracted. Background content is always judged and extracted
 		// afresh, and judged again when the facts it was judged by change.
 		_, covered := s.covered[d]
 		switch m.Role {
 		case "assistant":
+			s.scanned[d] = struct{}{}
 			continue
 		case "tool":
 			tc := seen[i].call()
@@ -1110,15 +1161,17 @@ func (s *taintSpanStore) observeTrack(messages []session.Message, env taintEnv, 
 			if tc != nil {
 				if bgContent {
 					if !s.bgSourceLocked(bgReadJobs(tc)) {
+						s.scanned[d] = struct{}{}
 						s.skipBgLocked(d)
 						continue
 					}
 				} else if !session.ToolCallTaintsEpisode(tc.Function.Name, tc.Function.Arguments) {
+					s.scanned[d] = struct{}{}
 					continue
 				}
 			}
 			if covered && !bgContent {
-				jobs = append(jobs, job{text: m.Content, linksOnly: true})
+				jobs = append(jobs, job{digest: d, text: m.Content, linksOnly: true})
 				continue
 			}
 			source := "tool output"
@@ -1131,23 +1184,26 @@ func (s *taintSpanStore) observeTrack(messages []session.Message, env taintEnv, 
 					break
 				}
 			}
-			jobs = append(jobs, job{text: m.Content, source: source, goSource: tc != nil && taintGoSource(tc)})
+			jobs = append(jobs, job{digest: d, text: m.Content, source: source, goSource: tc != nil && taintGoSource(tc)})
 		default:
 			for _, w := range untrustedBodies(m.Content) {
 				switch {
 				case session.ExternalNonToolIngest(w.source):
-					jobs = append(jobs, job{text: w.body, source: w.source, linksOnly: covered})
+					jobs = append(jobs, job{digest: d, text: w.body, source: w.source, linksOnly: covered})
 				case w.source != "bg":
 				case s.bgSourceLocked(bgNoticeJobs(w.body)):
-					jobs = append(jobs, job{text: w.body, source: w.source})
+					jobs = append(jobs, job{digest: d, text: w.body, source: w.source})
 				default:
 					s.skipBgLocked(d)
 				}
 			}
 			if m.Role == "user" {
 				for _, w := range untrustedInputBodies(m.Content) {
-					jobs = append(jobs, job{text: w.body, source: w.source, linksOnly: covered})
+					jobs = append(jobs, job{digest: d, text: w.body, source: w.source, linksOnly: covered})
 				}
+			}
+			if len(jobs) == beforeJobs {
+				s.scanned[d] = struct{}{}
 			}
 		}
 	}
@@ -1178,6 +1234,11 @@ func (s *taintSpanStore) observeTrack(messages []session.Message, env taintEnv, 
 		} else {
 			s.insertLocked(extracted[i], j.source)
 		}
+		if len(s.scanned) >= maxTaintScanned {
+			s.scanned = make(map[taintDigest]struct{})
+			s.bgSkipped = nil
+		}
+		s.scanned[j.digest] = struct{}{}
 	}
 	s.pending--
 	return seen, gen

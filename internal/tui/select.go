@@ -213,26 +213,29 @@ func (s *selection) extract(screen string) string {
 	}
 	var out strings.Builder
 	last := min(hi.y, len(lines)-1)
-	prevW := 0
-	wrapW := s.region.x1 - s.region.x0
+	prevEnd := 0
 	for y := max(lo.y, 0); y <= last; y++ {
 		col0, col1, ok := s.rowRange(y)
 		if !ok {
 			continue
 		}
-		_, part, _ := sliceCols(lines[y], col0, col1)
+		startCol, part, _ := sliceCols(lines[y], col0, col1)
 		part = strings.TrimRight(part, " ")
 		if y > lo.y {
 			joined := s.region.joinMark != 0 && s.region.x0 >= 2 && runeAtCol(lines[y], s.region.x0-2) == s.region.joinMark
+			firstW := 1
+			if r, _ := utf8.DecodeRuneInString(part); r != utf8.RuneError && part != "" {
+				firstW = max(ktui.Width(string(r)), 1)
+			}
 			switch {
 			case !joined:
 				out.WriteByte('\n')
-			case prevW > 0 && prevW < wrapW && part != "":
+			case prevEnd > s.region.x0 && prevEnd+firstW <= s.region.x1 && part != "":
 				out.WriteByte(' ')
 			}
 		}
 		out.WriteString(part)
-		prevW = ktui.Width(part)
+		prevEnd = startCol + ktui.Width(part)
 	}
 	res := out.String()
 	if strings.TrimSpace(res) == "" {

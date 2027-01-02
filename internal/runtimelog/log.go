@@ -346,13 +346,33 @@ func rotateNLocked(path string, maxBytes int64, maxFiles int) (bool, error) {
 		for i := maxFiles - 2; i >= 1; i-- {
 			src := path + "." + strconv.Itoa(i)
 			dst := path + "." + strconv.Itoa(i+1)
-			if _, err := os.Lstat(src); err == nil {
-				if err := os.Rename(src, dst); err != nil {
-					return false, err
-				}
-			} else if !os.IsNotExist(err) {
+			srcInfo, err := os.Lstat(src)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
 				return false, err
 			}
+			if !srcInfo.Mode().IsRegular() {
+				return false, fmt.Errorf("runtime log backup must be a regular file")
+			}
+			if dstInfo, derr := os.Lstat(dst); derr == nil {
+				if !dstInfo.Mode().IsRegular() {
+					return false, fmt.Errorf("runtime log backup must be a regular file")
+				}
+			} else if !os.IsNotExist(derr) {
+				return false, derr
+			}
+			if err := os.Rename(src, dst); err != nil {
+				return false, err
+			}
+		}
+		if dstInfo, derr := os.Lstat(path + ".1"); derr == nil {
+			if !dstInfo.Mode().IsRegular() {
+				return false, fmt.Errorf("runtime log backup must be a regular file")
+			}
+		} else if !os.IsNotExist(derr) {
+			return false, derr
 		}
 		if err := os.Rename(path, path+".1"); err != nil {
 			return false, err
@@ -735,14 +755,47 @@ func safeMetadataString(s string) bool {
 		return false
 	}
 	if strings.ContainsAny(s, "/{}") {
-		// Permit static route templates used by the HTTP diagnostics adapter;
-		// ordinary filesystem paths and URLs are not metadata.
-		if !strings.ContainsAny(s, "{}") {
+		// Permit only static HTTP route templates like "/api/sessions/{id}":
+		// must start with "/", contain no scheme/colon, and have balanced
+		// non-empty "{param}" segments (no arbitrary paths or URLs).
+		if !strings.HasPrefix(s, "/") || strings.ContainsRune(s, ':') {
 			return false
 		}
+		depth := 0
+		hasParam := false
+		paramLen := 0
+		for _, r := range s {
+			switch r {
+			case '{':
+				if depth != 0 {
+					return false
+				}
+				depth = 1
+				paramLen = 0
+			case '}':
+				if depth != 1 || paramLen == 0 {
+					return false
+				}
+				depth = 0
+				hasParam = true
+			case '/':
+				if depth != 0 {
+					return false
+				}
+			default:
+				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("_.-", r) {
+					if depth == 1 {
+						paramLen++
+					}
+					continue
+				}
+				return false
+			}
+		}
+		return depth == 0 && hasParam
 	}
 	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("_.:-/{}", r) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("_.:-", r) {
 			continue
 		}
 		return false

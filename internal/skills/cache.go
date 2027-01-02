@@ -74,7 +74,9 @@ func scanDirCached(dir string, fc fileCache, prevSkills skillCache) []Skill {
 		if known && currentMod.Equal(prevMod) {
 			if cached, ok := prevSkills[skillPath]; ok {
 				if data, err := readSkillFileRegular(skillPath); err == nil && contentHashMatches(cached, data) {
-					skills = append(skills, cached.Skill)
+					sk := cached.Skill
+					sk.contentSHA256 = cached.SHA256
+					skills = append(skills, sk)
 					continue
 				}
 			}
@@ -92,9 +94,11 @@ func scanDirCached(dir string, fc fileCache, prevSkills skillCache) []Skill {
 			delete(fc, skillPath)
 			continue
 		}
+		hash := sha256Hex(data)
 		s.Source = SkillSource{Dir: dir, Path: skillPath}
+		s.contentSHA256 = hash
 		fc[skillPath] = currentMod
-		prevSkills[skillPath] = cachedSkill{MTime: currentMod, SHA256: sha256Hex(data), Skill: *s}
+		prevSkills[skillPath] = cachedSkill{MTime: currentMod, SHA256: hash, Skill: *s}
 		skills = append(skills, *s)
 	}
 	return skills

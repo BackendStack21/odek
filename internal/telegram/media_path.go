@@ -261,11 +261,18 @@ func checkChatMediaScope(resolved, mediaDir string, chatID int64) error {
 		return nil
 	}
 
-	// Allow files whose basename contains the chat tag (e.g. doc_chat12345_x.pdf).
-	base := filepath.Base(resolved)
-	tag := fmt.Sprintf("_chat%d_", chatID)
-	if strings.Contains(base, tag) {
-		return nil
+	// Allow files directly inside mediaDir whose basename contains the chat
+	// tag (e.g. ~/.odek/media/doc_chat12345_x.pdf). Files inside another
+	// chat's per-chat subdirectory (~/.odek/media/chat999/...) must never
+	// match by basename alone.
+	parentDir := filepath.Clean(filepath.Dir(resolved))
+	cleanMedia := filepath.Clean(mediaDir)
+	if samePathFold(parentDir, cleanMedia) {
+		base := filepath.Base(resolved)
+		tag := fmt.Sprintf("_chat%d_", chatID)
+		if strings.Contains(base, tag) {
+			return nil
+		}
 	}
 
 	return fmt.Errorf("media path: file belongs to a different chat: %s", resolved)
@@ -325,6 +332,13 @@ func isPathInsideFold(child, parent string) bool {
 		child, parent = danger.FoldPathCase(child), danger.FoldPathCase(parent)
 	}
 	return isPathInside(child, parent)
+}
+
+func samePathFold(a, b string) bool {
+	if pathsCaseInsensitive {
+		a, b = danger.FoldPathCase(a), danger.FoldPathCase(b)
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 // isPathInside reports whether child is equal to or inside parent, using
@@ -442,6 +456,19 @@ func ChatMediaSkipper(chatID int64) func(path string) bool {
 		for _, d := range dirs {
 			if isPathInsideFold(abs, d) || isPathInsideFold(real, d) {
 				return CheckChatMediaRead(abs, chatID) != nil
+			}
+		}
+		// A symlink sitting outside mediaDir can still point into another
+		// chat's media file; inspect symlink entries only so normal walks stay
+		// cheap.
+		if info, lerr := os.Lstat(abs); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			if target, terr := filepath.EvalSymlinks(abs); terr == nil {
+				target = filepath.Clean(target)
+				for _, d := range dirs {
+					if isPathInsideFold(target, d) {
+						return CheckChatMediaRead(abs, chatID) != nil
+					}
+				}
 			}
 		}
 		return false

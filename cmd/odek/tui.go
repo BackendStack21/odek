@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 
@@ -128,6 +129,9 @@ func (t tuiTerm) Screen() string { return t.String() }
 // sessions, also to the system clipboard so terminals that ignore OSC 52 still
 // receive it.
 func (t tuiTerm) Copy(text string) error {
+	if len(text) > maxOSC52Bytes && t.clip == nil {
+		return errors.New("too large for terminal clipboard (use ctrl+s to save)")
+	}
 	var err error
 	if len(text) <= maxOSC52Bytes {
 		err = t.Term.Copy(text)
@@ -179,16 +183,19 @@ func captureOutput(w io.Writer) (func(), error) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer r.Close()
 		_, _ = io.Copy(w, r)
 	}()
 	return func() {
 		os.Stdout, os.Stderr = stdout, stderr
 		log.SetOutput(stderr)
 		_ = pipe.Close()
-		// A process that was left behind may keep the pipe open.
+		// A process that was left behind may keep the pipe open; closing r
+		// after the grace window unblocks io.Copy so neither FD nor goroutine leaks.
 		select {
 		case <-done:
 		case <-time.After(200 * time.Millisecond):
+			_ = r.Close()
 		}
 	}, nil
 }
@@ -197,16 +204,30 @@ func captureOutput(w io.Writer) (func(), error) {
 // closer for its /dev/tty handle. It has a handle of its own as the terminal
 // cannot be opened again later.
 func openBell() (ring func(), closeFn func()) {
-	f, err := os.OpenFile("/dev/tty", os.O_WRONLY|syscall.O_NOCTTY, 0)
+	f, err := os.OpenFile("/dev/tty", os.O_WRONLY|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, func() {}
 	}
-	return func() {
-			go func() {
-				_ = f.SetWriteDeadline(time.Now().Add(time.Second))
+	ch := make(chan struct{}, 1)
+	stop := make(chan struct{})
+	var closeOnce sync.Once
+	go func() {
+		defer f.Close()
+		for {
+			select {
+			case <-ch:
 				_, _ = f.WriteString("\a")
-			}()
+			case <-stop:
+				return
+			}
+		}
+	}()
+	return func() {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
 		}, func() {
-			_ = f.Close()
+			closeOnce.Do(func() { close(stop) })
 		}
 }

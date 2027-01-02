@@ -59,7 +59,7 @@ func convertToWAV(ctx context.Context, srcPath string) string {
 	if abs, aerr := filepath.Abs(srcPath); aerr == nil {
 		input = abs
 	}
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-protocol_whitelist", "file", "-format_whitelist", ffmpegInputFormats, "-i", input, "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", dstPath)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-protocol_whitelist", "file", "-format_whitelist", ffmpegInputFormats, "-i", input, "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "-fs", "64M", dstPath)
 	if err := cmd.Run(); err != nil {
 		// If ffmpeg fails (corrupt file, unsupported codec, etc.),
 		// just pass the original path — whisper will produce its own error.
@@ -219,22 +219,15 @@ func (t *transcribeTool) SetSpeechBackend(cfg config.STTConfig, backend speechBa
 	t.speech = backend
 }
 
-// transcribeProvider dispatches to the provider STT backend. The audio file
-// is read with an O_NOFOLLOW open and capped at stt.max_audio_mb before it
+// transcribeProvider dispatches to the provider STT backend. The caller
+// hands over the already-opened O_NOFOLLOW descriptor so the path is never
+// reopened after validation; audio is capped at stt.max_audio_mb before it
 // ever leaves the machine.
-func (t *transcribeTool) transcribeProvider(args transcribeArgs, source string) (string, error) {
+func (t *transcribeTool) transcribeProvider(args transcribeArgs, source string, f *os.File, info os.FileInfo) (string, error) {
+	defer f.Close()
 	maxBytes := int64(t.sttCfg.MaxAudioMB) << 20
 	if maxBytes <= 0 {
 		maxBytes = int64(config.DefaultSTTMaxAudioMB) << 20
-	}
-	f, err := openRegularNoFollow(args.Path)
-	if err != nil {
-		return jsonResult(transcribeResult{Error: fmt.Sprintf("cannot open audio file %q: %v", args.Path, err)})
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return jsonResult(transcribeResult{Error: fmt.Sprintf("cannot stat audio file %q: %v", args.Path, err)})
 	}
 	if info.Size() > maxBytes {
 		return jsonResult(transcribeResult{Error: fmt.Sprintf("audio file too large (%d bytes, max %d bytes)", info.Size(), maxBytes)})
@@ -454,19 +447,19 @@ func (t *transcribeTool) Call(argsJSON string) (result string, err error) {
 			Error: fmt.Sprintf("cannot stat audio file %q: %v", args.Path, err),
 		})
 	}
+	// Provider mode uses its own stt.max_audio_mb cap (default 25 MiB) and
+	// reads directly from the already-opened O_NOFOLLOW descriptor.
+	source := "transcribe:" + args.Path
+	if t.speech != nil {
+		return t.transcribeProvider(args, source, f, info)
+	}
+
 	const maxAudioFileBytes = maxFileReadBytes // 10 MiB — same cap as other file-reading tools
 	if info.Size() > maxAudioFileBytes {
 		f.Close()
 		return jsonResult(transcribeResult{
 			Error: fmt.Sprintf("audio file too large (%d bytes, max %d)", info.Size(), maxAudioFileBytes),
 		})
-	}
-
-	// Provider mode reads directly from O_NOFOLLOW inside transcribeProvider.
-	source := "transcribe:" + args.Path
-	if t.speech != nil {
-		f.Close()
-		return t.transcribeProvider(args, source)
 	}
 
 	// Stage verified bytes from the O_NOFOLLOW descriptor into a private temp

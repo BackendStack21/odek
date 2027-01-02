@@ -19,6 +19,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -359,7 +361,7 @@ func (s *AuditStore) appendRecord(sessionID string, rec auditRecord) error {
 			return err
 		}
 		return nil
-	} else if fi.IsDir() {
+	} else if !fi.Mode().IsRegular() {
 		err := auditReadError{errAuditUnreadableTarget}
 		diagnostics.Report("audit", "read", sessionID, err)
 		return err
@@ -665,6 +667,39 @@ func NovelResources(userText string, toolText string) []string {
 	return novel
 }
 
+// readRegularFileBounded opens path without following a final symlink or
+// blocking on a FIFO, verifies it is a regular file, and reads at most
+// MaxSessionFileBytes bytes.
+func readRegularFileBounded(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errAuditUnreadableTarget
+	}
+	limit := int64(MaxSessionFileBytes)
+	if limit <= 0 {
+		limit = 32 * 1024 * 1024
+	}
+	if fi.Size() > limit {
+		return nil, fmt.Errorf("file %q exceeds size cap (%d > %d)", filepath.Base(path), fi.Size(), limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file %q exceeds size cap (%d)", filepath.Base(path), limit)
+	}
+	return data, nil
+}
+
 // auditReadFile reads a whole audit file for validation. A variable so tests
 // can count how often an append re-reads the log.
-var auditReadFile = os.ReadFile
+var auditReadFile = readRegularFileBounded

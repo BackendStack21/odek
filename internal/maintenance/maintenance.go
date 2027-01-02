@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BackendStack21/odek/internal/diagnostics"
+	"github.com/BackendStack21/odek/internal/pathutil"
 	"github.com/BackendStack21/odek/internal/runtimelog"
 	"github.com/BackendStack21/odek/internal/session"
 )
@@ -159,6 +160,8 @@ func runtimeLogPolicy(home string, cfg Config) runtimelog.Options {
 	policy := cfg.RuntimeLog
 	if policy.Path == "~/.odek/runtime.log" {
 		policy.Path = filepath.Join(home, "runtime.log")
+	} else if expanded, err := pathutil.ExpandHome(policy.Path); err == nil {
+		policy.Path = expanded
 	}
 	return policy
 }

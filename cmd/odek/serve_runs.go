@@ -832,6 +832,10 @@ var serveRuns struct {
 // exit — their deferred cleanup (agent.Close → docker rm -f) would never run.
 var serveRunsWG sync.WaitGroup
 
+// serveRunSem atomically bounds concurrent headless runs before newServeAgent
+// allocates Docker containers or MCP subprocesses.
+var serveRunSem = make(chan struct{}, maxActiveServeRuns)
+
 func init() { serveRuns.runs = map[string]*serveRun{} }
 
 // admitServeRun registers a run and tracks its goroutine in serveRunsWG,
@@ -1074,6 +1078,20 @@ func startServeRun(
 	if activeRunCount() >= maxActiveServeRuns {
 		return nil, fmt.Errorf("%w: cap is %d", errTooManyActiveRuns, maxActiveServeRuns)
 	}
+	select {
+	case serveRunSem <- struct{}{}:
+	default:
+		return nil, fmt.Errorf("%w: cap is %d", errTooManyActiveRuns, maxActiveServeRuns)
+	}
+	var releaseSlotOnce sync.Once
+	releaseSlot := func() {
+		releaseSlotOnce.Do(func() {
+			select {
+			case <-serveRunSem:
+			default:
+			}
+		})
+	}
 	// Session-token validation, same rule as every other session-scoped
 	// endpoint (2026-08 audit: the AuthToken field was accepted but never
 	// checked, so a cookie-only caller could resume and mutate any
@@ -1084,12 +1102,14 @@ func startServeRun(
 		switch {
 		case err == nil && sess != nil:
 			if !validateSessionTokenStrict(store, sess, req.AuthToken) {
+				releaseSlot()
 				return nil, errInvalidSessionToken
 			}
 		default:
 			// Any unknown, invalid, corrupt, or unreadable session id is
 			// refused before any agent/sandbox/MCP is built, through the same
 			// throttled path as a bad token (no existence or error oracle).
+			releaseSlot()
 			return nil, errSessionNotFound
 		}
 	}
@@ -1144,13 +1164,15 @@ func startServeRun(
 	})
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("agent: %w", err)
+		releaseSlot()
+		return nil, fmt.Errorf("agent: %s", redact.RedactSecrets(err.Error()))
 	}
 	// Teardown for everything newServeAgent created. Defined before the
 	// first post-construction failure path so an early return cannot leak
 	// the sandbox container, MCP subprocesses, or the injection guard
 	// (agent.Close alone does not destroy the sandbox).
 	cleanup := func() {
+		defer releaseSlot()
 		if approver != nil {
 			approver.Close()
 		}
@@ -1294,7 +1316,7 @@ func handlePromptStart(st *serveState, store *session.Store, resources *resource
 				w.Header().Set("Retry-After", "30")
 				http.Error(w, err.Error(), http.StatusTooManyRequests)
 			default:
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				http.Error(w, redact.RedactSecrets(err.Error()), http.StatusBadRequest)
 			}
 			return
 		}

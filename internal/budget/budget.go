@@ -12,6 +12,7 @@ package budget
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -152,8 +153,30 @@ func As(err error) (*Error, bool) {
 	return nil, false
 }
 
-// microUSD converts a USD amount to micro-USD for Error's int64 fields.
-func microUSD(usd float64) int64 { return int64(usd * 1e6) }
+// microUSD converts a USD amount to micro-USD for Error's int64 fields,
+// clamping NaN/negative/overflow values so int64 wrap-around cannot invert caps.
+func microUSD(usd float64) int64 {
+	if math.IsNaN(usd) || usd <= 0 {
+		return 0
+	}
+	const maxUSD = float64(math.MaxInt64) / 1e6
+	if math.IsInf(usd, 1) || usd >= maxUSD {
+		return math.MaxInt64
+	}
+	return int64(usd * 1e6)
+}
+
+// RuntimeDuration converts seconds to a non-overflowing time.Duration.
+func RuntimeDuration(seconds int64) time.Duration {
+	if seconds <= 0 {
+		return 0
+	}
+	const maxSeconds = math.MaxInt64 / int64(time.Second)
+	if seconds >= maxSeconds {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(seconds) * time.Second
+}
 
 // MicroToUSD converts a micro-USD value from an Error back to USD.
 func MicroToUSD(micro int64) float64 { return float64(micro) / 1e6 }
@@ -284,7 +307,7 @@ func (c *Checker) RemainingRuntime() (d time.Duration, limited bool) {
 	if c == nil || c.limits.MaxRuntimeSeconds <= 0 {
 		return 0, false
 	}
-	deadline := c.start.Add(time.Duration(c.limits.MaxRuntimeSeconds) * time.Second)
+	deadline := c.start.Add(RuntimeDuration(c.limits.MaxRuntimeSeconds))
 	rem := deadline.Sub(c.now())
 	if rem < 0 {
 		return 0, true

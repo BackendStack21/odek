@@ -129,9 +129,16 @@ export function connect() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const token = getWsToken();
   const protocols = token ? ['odek.' + token] : [];
-  S.ws = new WebSocket(proto + '//' + location.host + '/ws', protocols);
+  const prev = S.ws;
+  if (prev) {
+    prev.onopen = prev.onclose = prev.onerror = prev.onmessage = null;
+    try { if (prev.readyState === WebSocket.CONNECTING || prev.readyState === WebSocket.OPEN) prev.close(); } catch { /* ignore */ }
+  }
+  const sock = new WebSocket(proto + '//' + location.host + '/ws', protocols);
+  S.ws = sock;
 
-  S.ws.onopen = () => {
+  sock.onopen = () => {
+    if (S.ws !== sock) return;
     // A new connection has nothing queued for a session left on the old one.
     S.pendingSessionNew = false;
     cancelSessionNewRetry();
@@ -171,7 +178,8 @@ export function connect() {
     startHeartbeat();
   };
 
-  S.ws.onclose = () => {
+  sock.onclose = () => {
+    if (S.ws !== sock) return;
     noteDisconnect();
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
@@ -181,13 +189,15 @@ export function connect() {
     reconnectDelay = Math.min(reconnectDelay * 2, 30000);
   };
 
-  S.ws.onerror = () => {
+  sock.onerror = () => {
+    if (S.ws !== sock) return;
     // A transport error is terminal for this socket; close() is idempotent
     // and onclose owns the reconnect loop so we do not double-schedule.
-    if (S.ws && S.ws.readyState === WebSocket.OPEN) S.ws.close();
+    if (sock.readyState === WebSocket.OPEN) sock.close();
   };
 
-  S.ws.onmessage = (e) => {
+  sock.onmessage = (e) => {
+    if (S.ws !== sock) return;
     let event;
     try { event = JSON.parse(e.data); } catch { return; }
 

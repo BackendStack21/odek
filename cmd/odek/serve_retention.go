@@ -104,6 +104,7 @@ func pruneBrowserUploadsLocked(workspace string, incoming int, now time.Time) er
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].item.created.Before(entries[j].item.created) })
 	count := len(entries)
+	var firstErr error
 	for _, e := range entries {
 		if e.item.pins > 0 {
 			continue
@@ -112,15 +113,21 @@ func pruneBrowserUploadsLocked(workspace string, incoming int, now time.Time) er
 			continue
 		}
 		if err := removeBrowserUploadLocked(e.id, e.item); err != nil {
-			return err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		bytes -= e.item.size
 		count--
 	}
 	if incoming > 0 && (bytes+incoming > uploadDiskLimit || count+1 > uploadHandleLimit) {
+		if firstErr != nil {
+			return firstErr
+		}
 		return fmt.Errorf("upload capacity is held by active turns")
 	}
-	return nil
+	return firstErr
 }
 func boolInt(v bool) int {
 	if v {
@@ -149,6 +156,12 @@ func sweepBrowserUploads(store *session.Store, workspace string, now time.Time) 
 		return err
 	}
 	defer sessions.Close()
+	var firstErr error
+	recordErr := func(e error) {
+		if e != nil && firstErr == nil {
+			firstErr = e
+		}
+	}
 	for {
 		dirs, readErr := sessions.ReadDir(64)
 		for _, d := range dirs {
@@ -161,24 +174,28 @@ func sweepBrowserUploads(store *session.Store, workspace string, now time.Time) 
 				continue
 			}
 			if err != nil {
-				return err
+				recordErr(err)
+				continue
 			}
 			files, err := dir.Open(".")
 			if err != nil {
 				dir.Close()
-				return err
+				recordErr(err)
+				continue
 			}
 			_, sessionErr := os.Stat(store.Path(sid))
 			if sessionErr != nil && !errors.Is(sessionErr, fs.ErrNotExist) {
 				files.Close()
 				dir.Close()
-				return sessionErr
+				recordErr(sessionErr)
+				continue
 			}
 			err = scanUploadFilesLocked(files, dir, workspace, sid, sessionErr != nil, now)
 			files.Close()
 			dir.Close()
 			if err != nil {
-				return err
+				recordErr(err)
+				continue
 			}
 			_ = root.Remove(sid) // only empty directories
 		}
@@ -186,7 +203,8 @@ func sweepBrowserUploads(store *session.Store, workspace string, now time.Time) 
 			break
 		}
 		if readErr != nil {
-			return readErr
+			recordErr(readErr)
+			break
 		}
 	}
 
@@ -198,7 +216,8 @@ func sweepBrowserUploads(store *session.Store, workspace string, now time.Time) 
 			}
 		}
 	}
-	return pruneBrowserUploadsLocked(workspace, 0, now)
+	recordErr(pruneBrowserUploadsLocked(workspace, 0, now))
+	return firstErr
 }
 
 // ReadDir batches bound memory even when stale files accumulated before limits.
@@ -253,6 +272,23 @@ func deleteBrowserSession(workspace, sid string) error {
 	}
 	browserUploads.Lock()
 	defer browserUploads.Unlock()
+	// Always release in-memory upload handles and cached preview artifacts for
+	// the deleted session even if workspace disk cleanup hits an error.
+	defer func() {
+		for id, item := range browserUploads.entries {
+			if item.workspace == workspace && item.sessionID == sid {
+				delete(browserUploads.entries, id)
+			}
+		}
+		browserArtifacts.Lock()
+		for id, item := range browserArtifacts.entries {
+			if item.SessionID == sid {
+				browserArtifacts.bytes -= len(item.data)
+				delete(browserArtifacts.entries, id)
+			}
+		}
+		browserArtifacts.Unlock()
+	}()
 	root, err := openUploadRoot(workspace, false)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -261,19 +297,6 @@ func deleteBrowserSession(workspace, sid string) error {
 		defer root.Close()
 		if err = root.RemoveAll(sid); err != nil {
 			return err
-		}
-	}
-	for id, item := range browserUploads.entries {
-		if item.workspace == workspace && item.sessionID == sid {
-			delete(browserUploads.entries, id)
-		}
-	}
-	browserArtifacts.Lock()
-	defer browserArtifacts.Unlock()
-	for id, item := range browserArtifacts.entries {
-		if item.SessionID == sid {
-			browserArtifacts.bytes -= len(item.data)
-			delete(browserArtifacts.entries, id)
 		}
 	}
 	return nil

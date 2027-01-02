@@ -41,6 +41,23 @@ func dbClientShellText(text string) bool {
 	return false
 }
 
+// psqlBacktickExec reports whether text contains a psql backslash meta-command
+// using backtick command substitution (e.g. `\set x `id“, `\echo `id“), which
+// psql executes locally via popen(). Kept separate from dbClientShellText so
+// MySQL backtick-quoted SQL identifiers are not affected.
+func psqlBacktickExec(text string) bool {
+	if !strings.Contains(text, "`") {
+		return false
+	}
+	for _, mode := range [][2]bool{{false, false}, {true, false}} {
+		stripped := sqlLiteralsStripped(text, mode[0], mode[1])
+		if strings.Contains(stripped, "`") {
+			return true
+		}
+	}
+	return false
+}
+
 // sqlLiteralsStripped returns text with string literals, quoted identifiers,
 // dollar-quoted bodies and (as selected) comments removed. A literal that is
 // never closed is kept whole, so an unbalanced quote cannot hide what follows.

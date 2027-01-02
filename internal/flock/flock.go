@@ -29,7 +29,7 @@ var ErrLocked = errors.New("flock: already locked")
 // with 0600 permissions if it does not exist. The returned release function
 // unlocks and closes the lock file; callers should defer it.
 func Lock(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := openLockFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("flock: open: %w", err)
 	}
@@ -49,7 +49,7 @@ func Lock(path string) (func(), error) {
 // concurrent TryLocks can never both succeed, unlike read-check-write
 // pidfile protocols.
 func TryLock(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := openLockFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("flock: open: %w", err)
 	}

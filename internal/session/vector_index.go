@@ -171,11 +171,11 @@ func (vi *VectorIndex) rebuildLocked() error {
 
 		path := filepath.Join(vi.dir, e.Name())
 		info, err := os.Lstat(path)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 
-		data, err := os.ReadFile(path)
+		data, err := readRegularFileBounded(path)
 		if err != nil {
 			continue
 		}

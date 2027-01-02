@@ -613,6 +613,11 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 				if name == "eval" && len(inner) > 1 {
 					result.merge(analyzeWithState(strings.Join(inner[1:], " "), depth+1, &payloadState))
 				}
+				if name == "trap" && len(inner) > 1 {
+					if action := trapActionOperand(inner[1:]); action != "" {
+						result.merge(analyzeWithState(action, depth+1, &payloadState))
+					}
+				}
 				// Record alias definitions; a later use is analysed as its
 				// expansion. A definition alone runs nothing.
 				if name == "alias" && !state.aliases.define(inner[1:]) {
@@ -822,6 +827,16 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 						result.add(resource)
 					}
 				}
+			} else {
+				innerStart := len(stage) - len(inner)
+				for idx, token := range stage {
+					if idx < innerStart || (idx > 0 && stage[idx-1] == "::::") || strings.HasPrefix(token, "::::") {
+						candidate := strings.TrimPrefix(token, "::::")
+						if resource := classifyResourceToken(candidate); resource != Safe {
+							result.add(resource)
+						}
+					}
+				}
 			}
 			if i > 0 && stdinProgramStage(name, inner) && stagesDecodeContent(prepared[:i]) {
 				// Decoded or decompressed bytes cannot be fingerprinted, so
@@ -941,7 +956,7 @@ func analyzeWithStateWork(cmd string, depth int, inherited *shellAnalysisState, 
 			}
 		}
 		settle()
-		result.add(classifyPipelineIn(pipeline, repos))
+		result.add(classifyPipelineIn(pipeline, repos, depth))
 	}
 	// scanData classifies the words of a data region (a for list, a case word
 	// or pattern, a test expression): each is a resource token, never a command.
@@ -2130,4 +2145,36 @@ func explicitUntrustedExecutable(path string) bool {
 	a, errA := resolvePathTarget(path)
 	b, errB := resolvePathTarget(resolved)
 	return errA != nil || errB != nil || a != b
+}
+
+// trapActionOperand returns the shell command action string of a non-query
+// `trap` invocation (e.g. `trap 'rm -rf /' EXIT` → `rm -rf /`). Query flags
+// (`-p`, `-l`), empty actions, and reset forms (`trap - EXIT`, `trap INT`)
+// return "".
+func trapActionOperand(args []string) string {
+	operands := make([]string, 0, len(args))
+	endOpts := false
+	for _, tok := range args {
+		if !endOpts {
+			if tok == "--" {
+				endOpts = true
+				continue
+			}
+			if tok == "-p" || tok == "-l" {
+				return ""
+			}
+			if strings.HasPrefix(tok, "-") && tok != "-" {
+				continue
+			}
+		}
+		operands = append(operands, tok)
+	}
+	if len(operands) < 2 {
+		return ""
+	}
+	action := operands[0]
+	if action == "" || action == "-" {
+		return ""
+	}
+	return action
 }

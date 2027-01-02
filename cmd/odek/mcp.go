@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/BackendStack21/odek"
 	"github.com/BackendStack21/odek/internal/config"
+	"github.com/BackendStack21/odek/internal/danger"
 	"github.com/BackendStack21/odek/internal/mcp"
 )
 
@@ -92,9 +94,15 @@ Flags:
 		defer sandboxCleanup()
 	}
 
-	// Convert to MCP NativeTool slice
+	// Convert to MCP NativeTool slice. External MCP tools do not run inside
+	// the agent loop here, so gate them with the same danger.Unknown policy
+	// that the loop enforces during agent turns.
 	var callers []mcp.ToolCaller
 	for _, t := range toolSet {
+		if tp, ok := t.(interface{ ThirdPartyCatalogue() bool }); ok && tp.ThirdPartyCatalogue() {
+			callers = append(callers, &mcpDangerGateCaller{tool: t, dc: resolved.Dangerous})
+			continue
+		}
 		callers = append(callers, t)
 	}
 	nativeTools := mcp.BuildNativeTools(callers)
@@ -103,4 +111,25 @@ Flags:
 	version := getVersion()
 	server := mcp.NewServer(version, nativeTools, os.Stdin, os.Stdout)
 	return server.Run(context.Background())
+}
+
+// mcpDangerGateCaller enforces DangerousConfig (risk class Unknown) on
+// external MCP tools proxied through `odek mcp` when no agent loop is active.
+type mcpDangerGateCaller struct {
+	tool odek.Tool
+	dc   danger.DangerousConfig
+}
+
+func (g *mcpDangerGateCaller) Name() string        { return g.tool.Name() }
+func (g *mcpDangerGateCaller) Description() string { return g.tool.Description() }
+func (g *mcpDangerGateCaller) Schema() any         { return g.tool.Schema() }
+func (g *mcpDangerGateCaller) Call(args string) (string, error) {
+	if err := g.dc.CheckOperation(danger.ToolOperation{
+		Name:     g.tool.Name(),
+		Resource: args,
+		Risk:     danger.Unknown,
+	}, nil); err != nil {
+		return "", err
+	}
+	return g.tool.Call(args)
 }

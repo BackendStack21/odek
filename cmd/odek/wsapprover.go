@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -120,6 +121,11 @@ type wsApprover struct {
 	// that will never answer another prompt: the current generation is
 	// closed and not re-armed, and every later prompt fails immediately.
 	closed bool
+	// turnCtx is the active prompt's cancellable context (set by handleWS for
+	// the duration of one turn). Selecting on turnCtx.Done() prevents a late
+	// prompt from an unwinding cancelled turn from blocking on a re-armed
+	// cancel channel or running an approved tool on a cancelled turn.
+	turnCtx context.Context
 
 	// Approval-fatigue mitigation. Parallel to the TTYApprover policy.
 	frictionThreshold int
@@ -145,6 +151,40 @@ func newWSApprover(sendFn func(v any) error) *wsApprover {
 		approvalLog:       make(map[danger.RiskClass][]time.Time),
 		approvalTimeout:   60 * time.Second,
 	}
+}
+
+// SetTurnContext binds the active turn's context so prompts arriving after the
+// turn is cancelled fail immediately without waiting on a re-armed cancel chan.
+func (a *wsApprover) SetTurnContext(ctx context.Context) {
+	a.cancelMu.Lock()
+	a.turnCtx = ctx
+	a.cancelMu.Unlock()
+}
+
+// ClearTurnContext detaches the active turn's context once a turn completes.
+func (a *wsApprover) ClearTurnContext() {
+	a.cancelMu.Lock()
+	a.turnCtx = nil
+	a.cancelMu.Unlock()
+}
+
+// isTurnCancelled reports whether the active turn context has already ended.
+func (a *wsApprover) isTurnCancelled() bool {
+	a.cancelMu.Lock()
+	ctx := a.turnCtx
+	a.cancelMu.Unlock()
+	return ctx != nil && ctx.Err() != nil
+}
+
+// turnDoneChan returns the active turn context's Done channel, or nil.
+func (a *wsApprover) turnDoneChan() <-chan struct{} {
+	a.cancelMu.Lock()
+	ctx := a.turnCtx
+	a.cancelMu.Unlock()
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Done()
 }
 
 // isClosed reports whether Close was called.
@@ -244,10 +284,10 @@ func (a *wsApprover) consumeBatchGrantLocked(cls danger.RiskClass, resource stri
 }
 
 func (a *wsApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, description string, about approvalAbout, batchClasses []danger.RiskClass) error {
-	// A closed approver belongs to a run that already ended: nobody can
-	// answer, so deny at once (even trusted classes) instead of waiting
-	// out the approval timeout on a request no client can see.
-	if a.isClosed() {
+	// A closed approver or cancelled turn context belongs to a run that already
+	// ended: nobody can answer, so deny at once (even trusted classes) instead
+	// of waiting out the approval timeout on a request no client can see.
+	if a.isClosed() || a.isTurnCancelled() {
 		return fmt.Errorf("approval cancelled: %s", danger.SanitizeInline(cmd))
 	}
 	// Read the trust caches under the lock: PromptCommand runs concurrently
@@ -317,6 +357,7 @@ func (a *wsApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, descripti
 	// channel, and this waiter would miss its wakeup — blocking out the full
 	// approval timeout on a run that was already cancelled.
 	cancelCh := a.cancelChan()
+	turnDone := a.turnDoneChan()
 
 	// Effective wait, resolved BEFORE the frame goes out: approvalTimeout
 	// is the single source of truth for both the wire-advertised countdown
@@ -356,12 +397,11 @@ func (a *wsApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, descripti
 	handle := func(action string) error {
 		// Approve-vs-cancel race: both cases can be ready and select picks
 		// randomly. Before honoring the action, check whether a cancel
-		// landed — against cancelCh, the captured generation, NOT the live
-		// a.cancelChan(): every Cancel since our capture closed cancelCh,
-		// while the live accessor returns the newer (open) generation and
-		// would silently wave the approve through.
+		// landed — against cancelCh and turnDone, NOT the live a.cancelChan().
 		select {
 		case <-cancelCh:
+			return fmt.Errorf("approval cancelled: %s", danger.SanitizeInline(cmd))
+		case <-turnDone:
 			return fmt.Errorf("approval cancelled: %s", danger.SanitizeInline(cmd))
 		default:
 		}
@@ -411,6 +451,9 @@ func (a *wsApprover) promptCommandWithBatch(cls danger.RiskClass, cmd, descripti
 		return handle(action)
 	case <-cancelCh:
 		// Retire the entry first so a late answer reports not-found.
+		a.retirePending(id, resp)
+		return fmt.Errorf("approval cancelled: %s", danger.SanitizeInline(cmd))
+	case <-turnDone:
 		a.retirePending(id, resp)
 		return fmt.Errorf("approval cancelled: %s", danger.SanitizeInline(cmd))
 	case <-time.After(timeout):
@@ -499,7 +542,7 @@ func (a *wsApprover) newPrefixedID(prefix string) string {
 // session and blocks until the user answers, the wait expires, or the run
 // is cancelled. A failed send returns immediately so the loop can continue.
 func (a *wsApprover) PromptClarify(question string) (string, error) {
-	if a.isClosed() {
+	if a.isClosed() || a.isTurnCancelled() {
 		return "", fmt.Errorf("cancelled")
 	}
 	id := a.newClarifyID()
@@ -525,6 +568,7 @@ func (a *wsApprover) PromptClarify(question string) (string, error) {
 	}()
 
 	cancelCh := a.cancelChan()
+	turnDone := a.turnDoneChan()
 	timeout := clarifyTimeout
 
 	err := a.sendFn(clarifyRequest{
@@ -540,6 +584,8 @@ func (a *wsApprover) PromptClarify(question string) (string, error) {
 	handle := func(answer string) (string, error) {
 		select {
 		case <-cancelCh:
+			return "", fmt.Errorf("cancelled")
+		case <-turnDone:
 			return "", fmt.Errorf("cancelled")
 		default:
 		}
@@ -567,6 +613,11 @@ func (a *wsApprover) PromptClarify(question string) (string, error) {
 	case answer := <-resp:
 		return handle(answer)
 	case <-cancelCh:
+		a.mu.Lock()
+		delete(a.pendingClarify, id)
+		a.mu.Unlock()
+		return "", fmt.Errorf("cancelled")
+	case <-turnDone:
 		a.mu.Lock()
 		delete(a.pendingClarify, id)
 		a.mu.Unlock()

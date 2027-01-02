@@ -376,7 +376,17 @@ func stageTouchesCredentialFile(stage, inner []string, display bool) bool {
 			}
 			continue
 		}
-		if display {
+		wrapperFileArg := (i < innerStart && isWrapperFileArg(stage, i)) ||
+			(i > 0 && stage[i-1] == "::::") ||
+			strings.HasPrefix(tok, "::::")
+		if wrapperFileArg {
+			candidate := strings.TrimPrefix(tok, "::::")
+			if credentialPathToken(candidate) {
+				return true
+			}
+			continue
+		}
+		if display && i >= innerStart {
 			continue
 		}
 		if i > 0 && nameMatchOptions[stage[i-1]] {
@@ -395,6 +405,32 @@ func stageTouchesCredentialFile(stage, inner []string, display bool) bool {
 			continue
 		}
 		if credentialPathToken(tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// isWrapperFileArg reports whether stage[i] is a file-path operand of a
+// wrapper option such as `xargs -a FILE`, `parallel --arg-file FILE`, or
+// their fused spellings (`-aFILE`, `--arg-file=FILE`).
+func isWrapperFileArg(stage []string, i int) bool {
+	if i < 0 || i >= len(stage) {
+		return false
+	}
+	tok := stage[i]
+	if strings.HasPrefix(tok, "--arg-file=") {
+		return true
+	}
+	if strings.HasPrefix(tok, "-a") && !strings.HasPrefix(tok, "--") && len(tok) > 2 {
+		return true
+	}
+	if i > 0 {
+		prev := stage[i-1]
+		if prev == "-a" || prev == "--arg-file" {
+			return true
+		}
+		if strings.HasPrefix(prev, "-") && !strings.HasPrefix(prev, "--") && strings.HasSuffix(prev, "a") {
 			return true
 		}
 	}

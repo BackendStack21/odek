@@ -289,6 +289,11 @@ type Store struct {
 	// principal prompts written by the last save. Guarded by mu.
 	promptDigests map[string]promptDigest
 
+	// redactMemos remembers, per session id, the redact.Generation and full
+	// message-prefix digest written by the last save so RedactBoundary skips
+	// only proven-unchanged, current-generation prefixes. Guarded by mu.
+	redactMemos map[string]redactMemo
+
 	// revStamps remembers, per session id, the (generation, revision) this
 	// store last persisted together with the file stamp it produced, so the
 	// next save can verify the on-disk file is untouched with an lstat instead
@@ -1031,6 +1036,78 @@ func (s *Store) rememberPrompts(id string, msgs []Message, gen uint64) {
 	s.promptDigests[id] = promptDigest{n: len(msgs), hash: promptsHash(msgs, len(msgs)), gen: gen}
 }
 
+type redactMemo struct {
+	n    int
+	hash [2]uint64
+	gen  uint64
+}
+
+var (
+	redactSeedA = maphash.MakeSeed()
+	redactSeedB = maphash.MakeSeed()
+)
+
+// redactPrefixHash fingerprints every message field covered by save-time
+// redaction across msgs[:n] using dual process-keyed maphash seeds (for
+// in-memory memo invalidation only) so any mutation below RedactBoundary
+// invalidates the skip.
+func redactPrefixHash(msgs []Message, n int) [2]uint64 {
+	var ha, hb maphash.Hash
+	ha.SetSeed(redactSeedA)
+	hb.SetSeed(redactSeedB)
+	var lenBuf [8]byte
+	writeBytes := func(b []byte) {
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(b)))
+		ha.Write(lenBuf[:])
+		ha.Write(b)
+		hb.Write(lenBuf[:])
+		hb.Write(b)
+	}
+	writeStr := func(s string) {
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(s)))
+		ha.Write(lenBuf[:])
+		ha.WriteString(s)
+		hb.Write(lenBuf[:])
+		hb.WriteString(s)
+	}
+	for i := 0; i < n && i < len(msgs); i++ {
+		m := msgs[i]
+		writeStr(m.Role)
+		writeStr(m.Content)
+		writeStr(m.ReasoningContent)
+		writeStr(m.ThinkingSignature)
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(m.ThinkingBlocks)))
+		ha.Write(lenBuf[:])
+		hb.Write(lenBuf[:])
+		for _, tb := range m.ThinkingBlocks {
+			writeStr(tb.Text)
+			writeStr(tb.Signature)
+		}
+		writeBytes(m.ReasoningDetails)
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(m.ToolCalls)))
+		ha.Write(lenBuf[:])
+		hb.Write(lenBuf[:])
+		for _, tc := range m.ToolCalls {
+			writeStr(tc.ID)
+			writeStr(tc.Function.Name)
+			writeStr(tc.Function.Arguments)
+		}
+	}
+	return [2]uint64{ha.Sum64(), hb.Sum64()}
+}
+
+func (s *Store) redactPrefixUnchanged(id string, msgs []Message, n int, gen uint64) bool {
+	m, ok := s.redactMemos[id]
+	return ok && m.n == n && n <= len(msgs) && m.gen == gen && m.hash == redactPrefixHash(msgs, n)
+}
+
+func (s *Store) rememberRedactPrefix(id string, msgs []Message, gen uint64) {
+	if s.redactMemos == nil || len(s.redactMemos) >= maxPromptDigests {
+		s.redactMemos = make(map[string]redactMemo)
+	}
+	s.redactMemos[id] = redactMemo{n: len(msgs), hash: redactPrefixHash(msgs, len(msgs)), gen: gen}
+}
+
 // stripReturnAfterBreak drops return-after-break summaries before a save:
 // the summary is run-only presentation, so persisting it would add a copy on
 // every resume. The input slice is never modified.
@@ -1238,8 +1315,15 @@ func (s *Store) saveLockedOpts(sess *Session, lazyIndex, metaOnly bool) (err err
 	// Anchor the boundary to a fingerprint of the last message it covered;
 	// on any mismatch — or a legacy session with no fingerprint — redact
 	// the whole transcript (idempotent for already-redacted text).
+	// Capture the redaction registry generation before checking boundaries:
+	// a secret registered while this save runs must not be stamped as already
+	// applied, and a secret registered after an earlier save invalidates the
+	// cached redaction boundary.
+	promptGen := redact.Generation()
 	if boundary > 0 {
-		if sess.RedactBoundaryFP == "" || redactMessageFP(sess.Messages[boundary-1]) != sess.RedactBoundaryFP {
+		if sess.RedactBoundaryFP == "" ||
+			redactMessageFP(sess.Messages[boundary-1]) != sess.RedactBoundaryFP ||
+			!s.redactPrefixUnchanged(sess.ID, sess.Messages, boundary, promptGen) {
 			boundary = 0
 		}
 	}
@@ -1248,9 +1332,6 @@ func (s *Store) saveLockedOpts(sess *Session, lazyIndex, metaOnly bool) (err err
 	// while a keyed digest of every one of them still matches the digest
 	// recorded after the previous save; any in-place edit, replacement,
 	// reordering or trim changes the digest and redacts them all again.
-	// The registry generation is read before the scan: a secret registered
-	// while this save runs must not be stamped as already applied.
-	promptGen := redact.Generation()
 	promptStart := 0
 	if boundary > 0 && s.promptsUnchanged(sess.ID, sess.Messages, boundary) {
 		promptStart = boundary
@@ -1394,6 +1475,7 @@ func (s *Store) saveLockedOpts(sess *Session, lazyIndex, metaOnly bool) (err err
 	s.rememberRevision(sess)
 	s.rememberTaintScan(sess, snapshotMessages)
 	s.rememberPrompts(sess.ID, sess.Messages, promptGen)
+	s.rememberRedactPrefix(sess.ID, sess.Messages, promptGen)
 
 	// Update the index atomically.
 	entry := indexEntry(sess)
@@ -1867,6 +1949,10 @@ func (s *Store) removeFilesLocked(id string) error {
 // the lock) keeps its file; a missing or busy lock is left alone.
 func (s *Store) removeRunLock(id string) {
 	path := filepath.Join(s.dir, "."+id+".run.lock")
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return
+	}
 	release, err := flock.TryLock(path)
 	if err != nil {
 		return

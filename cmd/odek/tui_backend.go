@@ -235,7 +235,7 @@ func (b *tuiBackend) run() {
 	if b.resume != "" {
 		b.open(0, b.resume)
 	}
-	b.put(tui.Ready{Host: !b.live.Sandbox, Dir: homeRelative(b.env.Load().workspace), Model: cmp.Or(b.resolved.Model, "deepseek-v4-flash"), Thinking: b.resolved.Thinking})
+	b.put(tui.Ready{Host: !b.live.Sandbox, Dir: danger.SanitizeInline(homeRelative(b.env.Load().workspace)), Model: cmp.Or(b.resolved.Model, "deepseek-v4-flash"), Thinking: b.resolved.Thinking})
 	for op := b.next(); op != nil; op = b.next() {
 		op.do(op.ctx)
 		op.cancel()
@@ -328,7 +328,7 @@ func (b *tuiBackend) prepare() error {
 	openServeRunAdmission()
 	b.env.Store(env)
 	if recent, err := store.List(1); err == nil && len(recent) > 0 && b.resume == "" {
-		b.put(tui.Last{ID: recent[0].ID, Title: recent[0].Task})
+		b.put(tui.Last{ID: recent[0].ID, Title: shownTitle(&recent[0])})
 	}
 	startStorageMaintenance(b.ctx, resolved)
 	go startServeRetention(b.ctx, store, cwd, jobs)

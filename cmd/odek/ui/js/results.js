@@ -2,6 +2,7 @@
 import { parseUntrusted, unwrapToolOutput, displayJSON } from './untrusted.js';
 import { escapeHtml } from './escape.js';
 import { plural } from './count.js';
+import { isSafeHref } from './markdown.js';
 import { toolView, renderToolItems, treeText } from './toolviews.js';
 
 export const RESULT_PAGE = 200;
@@ -88,7 +89,7 @@ export function renderResult(host, { name = '', output = '', args = '', compact 
   // without the model-facing envelope framing nested tools add. A nested
   // section (structured: false) already holds display text: unwrapping it
   // again could strip an envelope forged by the content itself.
-  const raw = resultText(output);
+  const raw = structured ? resultText(output) : String(output || '');
   const shown = structured ? resultDisplayText(output, name) : raw;
   const view = structured ? toolView(name, raw, args) : null;
   let kind = view ? view.kind : resultKind(name, shown);
@@ -201,7 +202,7 @@ export function sourceURLs(text) {
   const values = String(text).match(/https?:\/\/[^\s<>"']+/g) || [];
   const found = new Set();
   for (const raw of values) {
-    try { const url=new URL(raw.replace(/[),.;]+$/, ''));if(!url.username&&!url.password)found.add(url.href); } catch { /* malformed */ }
+    try { const url=new URL(raw.replace(/[),.;]+$/, ''));if(!url.username&&!url.password&&isSafeHref(url.href))found.add(url.href); } catch { /* malformed */ }
     if(found.size>=20)break;
   }
   return [...found];

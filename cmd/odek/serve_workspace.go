@@ -130,12 +130,15 @@ func saveSchedule(store *schedule.Store, id string, job schedule.Job) (schedule.
 		job.ID, job.CreatedAt = "", time.Time{}
 		return store.Add(job)
 	}
-	old, found, err := store.Get(id)
-	if err != nil || !found {
+	job.ID, job.CreatedAt = id, time.Time{}
+	updated, found, err := store.UpdateExisting(job)
+	if err != nil {
+		return job, err
+	}
+	if !found {
 		return job, errScheduleNotFound
 	}
-	job.ID, job.CreatedAt = id, old.CreatedAt
-	return job, store.Put(job)
+	return updated, nil
 }
 
 // Maintenance uses only the operator-resolved policy; request bodies cannot

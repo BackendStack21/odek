@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/BackendStack21/odek/internal/flock"
@@ -54,9 +55,17 @@ func (s *Store) AcquireExecution(ctx context.Context, id string) (func(), error)
 // open and lock is released and reopened, a bounded number of times.
 func (s *Store) tryLockRunFile(path string) (func(), error) {
 	for attempt := 0; attempt < 8; attempt++ {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
 			return nil, fmt.Errorf("flock: open: %w", err)
+		}
+		fi, ferr := f.Stat()
+		if ferr != nil || !fi.Mode().IsRegular() {
+			f.Close()
+			if ferr != nil {
+				return nil, fmt.Errorf("flock: stat: %w", ferr)
+			}
+			return nil, fmt.Errorf("flock: run lock %q is not a regular file", path)
 		}
 		unlock, err := flock.TryLockFile(f)
 		if err != nil {
@@ -66,9 +75,8 @@ func (s *Store) tryLockRunFile(path string) (func(), error) {
 			}
 			return nil, err
 		}
-		fi, ferr := f.Stat()
-		pi, perr := os.Stat(path)
-		if ferr == nil && perr == nil && os.SameFile(fi, pi) {
+		pi, perr := os.Lstat(path)
+		if perr == nil && pi.Mode().IsRegular() && os.SameFile(fi, pi) {
 			return func() { unlock(); f.Close() }, nil
 		}
 		unlock()

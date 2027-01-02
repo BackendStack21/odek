@@ -272,11 +272,12 @@ type callResponse struct {
 
 // Client manages a connection to an external MCP server over stdio.
 type Client struct {
-	name   string
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout *bufio.Reader
-	done   chan struct{} // closed when process exits
+	name         string
+	cmd          *exec.Cmd
+	stdin        io.WriteCloser
+	stdout       *bufio.Reader
+	stdoutCloser io.Closer
+	done         chan struct{} // closed when process exits
 
 	// writeCh feeds a single writer goroutine. Requests must be handed to
 	// the writer instead of written inline: a server that stops reading
@@ -474,11 +475,15 @@ func New(name string, cfg ServerConfig, opts ...Option) (_ *Client, setupErr err
 		return nil, fmt.Errorf("mcpclient %s: stdin pipe: %w", name, err)
 	}
 
-	stdout, err := cmd.StdoutPipe()
+	// Use an explicit parent-owned pipe instead of cmd.StdoutPipe so cmd.Wait
+	// cannot close the read end before readLoop finishes draining buffered
+	// responses from a fast-exiting server.
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		stdin.Close()
 		return nil, fmt.Errorf("mcpclient %s: stdout pipe: %w", name, err)
 	}
+	cmd.Stdout = stdoutW
 
 	// Stderr is inherited from the parent so errors are visible: a nil
 	// Stderr would connect the child to os.DevNull, silently swallowing
@@ -487,18 +492,19 @@ func New(name string, cfg ServerConfig, opts ...Option) (_ *Client, setupErr err
 
 	if err := cmd.Start(); err != nil {
 		stdin.Close()
-		// The stdout pipe reader must be released too, or the descriptor
-		// leaks on every failed start. Stderr is inherited (not piped), so
-		// there is nothing to close for it.
-		stdout.Close()
+		stdoutW.Close()
+		stdoutR.Close()
 		return nil, fmt.Errorf("mcpclient %s: start: %w", name, err)
 	}
+	// Close our copy of the write end so readLoop observes EOF when the child exits.
+	_ = stdoutW.Close()
 
 	c := &Client{
 		name:             name,
 		cmd:              cmd,
 		stdin:            stdin,
-		stdout:           bufio.NewReader(stdout),
+		stdout:           bufio.NewReader(stdoutR),
+		stdoutCloser:     stdoutR,
 		done:             make(chan struct{}),
 		writeCh:          make(chan *queuedRequest, 32),
 		replyCh:          make(chan []byte, serverReplyQueue),
@@ -858,23 +864,16 @@ func (c *Client) CallTool(ctx context.Context, name string, argsJSON string) (st
 				// shrinks text first and always keeps the metadata lines.
 				env.Text += "\n" + artifact.SanitizeText(strings.Join(extras, "\n"))
 			}
-			for i := range env.Artifacts {
-				if _, err := artifact.Validate(env.Artifacts[i], c.artifactRoots); err != nil {
-					return "", c.artifactRejection(name, err)
-				}
+			if err := c.validateEnvelopeArtifacts(ctx, env.Artifacts); err != nil {
+				return "", c.artifactRejection(name, err)
 			}
 			artifact.Observe(ctx, env.Artifacts, c.artifactRoots)
 			return c.renderCappedEnvelope(name, env), nil
 		}
 	}
 	if env != nil {
-		for i := range env.Artifacts {
-			// The resolved path is intentionally discarded here: it is
-			// local bookkeeping for a future event log and must
-			// never reach the model-facing result.
-			if _, err := artifact.Validate(env.Artifacts[i], c.artifactRoots); err != nil {
-				return "", c.artifactRejection(name, err)
-			}
+		if err := c.validateEnvelopeArtifacts(ctx, env.Artifacts); err != nil {
+			return "", c.artifactRejection(name, err)
 		}
 		// The per-server result cap applies to the FULL rendered envelope
 		// output — compact text plus metadata lines — not just the text
@@ -886,6 +885,57 @@ func (c *Client) CallTool(ctx context.Context, name string, argsJSON string) (st
 
 	// Plain text cannot forge a rendered artifact metadata line.
 	return c.applyResultLimit(name, artifact.SanitizeText(text)), nil
+}
+
+// maxEnvelopeHashBytes caps total bytes hashed across distinct artifact refs
+// within a single tool-result envelope so a hostile server cannot force 4 GiB
+// of synchronous hashing per call.
+const maxEnvelopeHashBytes int64 = 256 << 20
+
+func (c *Client) validateEnvelopeArtifacts(ctx context.Context, refs []artifact.Ref) error {
+	type dedupKey struct {
+		uri    string
+		sha256 string
+		hasSz  bool
+		size   int64
+	}
+	seen := make(map[dedupKey]bool, len(refs))
+	var hashedBytes int64
+	for i := range refs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ref := refs[i]
+		key := dedupKey{uri: ref.URI, sha256: ref.SHA256}
+		if ref.SizeBytes != nil {
+			key.hasSz = true
+			key.size = *ref.SizeBytes
+		}
+		if seen[key] {
+			// Still verify metadata/schema without re-hashing identical file bytes.
+			if _, err := artifact.ValidateMetadata(ref, c.artifactRoots); err != nil {
+				return err
+			}
+			continue
+		}
+		resolved, err := artifact.ValidateMetadata(ref, c.artifactRoots)
+		if err != nil {
+			return err
+		}
+		if ref.SHA256 != "" {
+			if fi, statErr := os.Stat(resolved); statErr == nil {
+				hashedBytes += fi.Size()
+				if hashedBytes > maxEnvelopeHashBytes {
+					return fmt.Errorf("envelope exceeds aggregate artifact hash cap (%d bytes)", maxEnvelopeHashBytes)
+				}
+			}
+			if _, err := artifact.ValidateCtx(ctx, ref, c.artifactRoots); err != nil {
+				return err
+			}
+		}
+		seen[key] = true
+	}
+	return nil
 }
 
 // truncationNotice builds the structured marker appended to (or replacing part
@@ -1028,6 +1078,12 @@ func (c *Client) call(ctx context.Context, method string, params json.RawMessage
 		// now instead of waiting for the per-server timeout.
 		c.mu.Unlock()
 		return nil, rerr
+	}
+	if werr := c.writeErr; werr != nil {
+		// The writer has exited: fail immediately instead of blocking on a
+		// full writeCh until the per-server timeout expires.
+		c.mu.Unlock()
+		return nil, fmt.Errorf("write: %w", werr)
 	}
 	c.pending[id] = respCh
 	c.mu.Unlock()
@@ -1246,6 +1302,9 @@ func (c *Client) writeLine(data []byte) bool {
 // are reading from the same connection.
 // Exits when stdout returns an error (EOF on pipe close).
 func (c *Client) readLoop() {
+	if c.stdoutCloser != nil {
+		defer c.stdoutCloser.Close()
+	}
 	maxResp := c.maxResponseBytes
 	if maxResp <= 0 {
 		maxResp = maxMCPResponseLine

@@ -1,6 +1,9 @@
 package danger
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // HTTPRequestClass classifies a structured HTTP request (the http_request
 // tool) by the same rules the shell classifier applies to curl: a mutating
@@ -18,6 +21,24 @@ func HTTPRequestClass(method string, headers map[string]string) RiskClass {
 		}
 	}
 	return NetworkEgress
+}
+
+// URLHasUserinfo reports whether rawURL carries userinfo credentials (e.g.
+// https://user:pass@host), which net/http translates into an Authorization
+// header on the wire.
+func URLHasUserinfo(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && u.User != nil
+}
+
+// RedactURLUserinfo masks any password in rawURL's userinfo so approval
+// prompts and error messages never echo embedded credentials.
+func RedactURLUserinfo(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.User == nil {
+		return rawURL
+	}
+	return u.Redacted()
 }
 
 // credentialHeaderFragments are header-name fragments that mark a request

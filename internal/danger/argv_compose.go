@@ -51,23 +51,59 @@ func xargsReplaceString(opts []string) string {
 	return ph
 }
 
-// splitParallelSources splits a parallel command line at its `:::` argument
-// source: the command words before it and the literal arguments after it
-// (up to the next source marker).
+// splitParallelSources splits a parallel command line at its `:::` / `::::`
+// input source markers: the command words before the first marker and all
+// literal arguments from every `:::` source (skipping file-backed `::::`
+// sources, which xargsHasExternalArgSource handles separately).
 func splitParallelSources(inner []string) (cmd, args []string, found bool) {
+	first := -1
 	for i, tok := range inner {
-		if tok == ":::" {
-			rest := inner[i+1:]
-			for j, r := range rest {
-				if strings.HasPrefix(r, ":::") {
-					rest = rest[:j]
-					break
-				}
-			}
-			return inner[:i], rest, true
+		if tok == ":::" || tok == "::::" || strings.HasPrefix(tok, "::::") {
+			first = i
+			break
 		}
 	}
-	return inner, nil, false
+	if first < 0 {
+		return inner, nil, false
+	}
+	cmd = inner[:first]
+	inLiteral := false
+	for i := first; i < len(inner); i++ {
+		tok := inner[i]
+		switch {
+		case tok == ":::":
+			inLiteral = true
+			found = true
+		case tok == "::::" || strings.HasPrefix(tok, "::::"):
+			inLiteral = false
+		case inLiteral:
+			args = append(args, tok)
+		}
+	}
+	return cmd, args, found
+}
+
+// parallelUsesShell reports whether stage invokes GNU parallel/sem without
+// -q/--quote, in which case parallel joins its command and substituted
+// arguments into a shell command line executed via $SHELL -c.
+func parallelUsesShell(stage []string) bool {
+	name := argvComposerName(stage)
+	if name != "parallel" && name != "sem" {
+		return false
+	}
+	idx := argvComposerIndex(stage)
+	inner, ok := argvComposerInnerCommand(stage)
+	if !ok || idx < 0 {
+		return false
+	}
+	optEnd := len(stage) - len(inner)
+	for _, t := range stage[idx+1 : optEnd] {
+		if t == "--quote" || (strings.HasPrefix(t, "--q") && strings.HasPrefix("--quote", t)) ||
+			(strings.HasPrefix(t, "-") && !strings.HasPrefix(t, "--") && strings.ContainsRune(t, 'q')) {
+			return false
+		}
+	}
+	return true
 }
 
 // Composition budget: the composed command lines of one composer stage may
