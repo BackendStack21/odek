@@ -316,21 +316,30 @@ func (f *FileResolver) Search(ctx context.Context, query string, limit int) ([]R
 	if err != nil {
 		return nil, nil
 	}
+	absRoot = filepath.Clean(absRoot)
+	rootPrefix := absRoot
+	if !strings.HasSuffix(rootPrefix, string(os.PathSeparator)) {
+		rootPrefix += string(os.PathSeparator)
+	}
 
 	var resources []Resource
 	for _, match := range matches {
 		if len(resources) >= limit {
 			break
 		}
-		if !pathutil.WithinRoot(absRoot, match) {
+		cleanMatch, merr := pathutil.CleanAbs(match)
+		if merr != nil || (cleanMatch != absRoot && !strings.HasPrefix(cleanMatch, rootPrefix)) {
 			continue
 		}
-		if protectedTarget(f.root, pathutil.ResolveDirSymlinks(match)) {
+		if !pathutil.WithinRoot(absRoot, cleanMatch) {
 			continue
 		}
-		rel, _ := filepath.Rel(f.root, match)
+		if protectedTarget(f.root, pathutil.ResolveDirSymlinks(cleanMatch)) {
+			continue
+		}
+		rel, _ := filepath.Rel(f.root, cleanMatch)
 		// Use Lstat so that symlinks do not leak metadata from their targets.
-		info, err := os.Lstat(match)
+		info, err := os.Lstat(cleanMatch)
 		if err != nil {
 			continue
 		}
@@ -459,8 +468,24 @@ func protectedTarget(root, path string) bool {
 }
 
 func (f *FileResolver) Load(ctx context.Context, id string) (string, error) {
+	// Reject absolute paths and traversal segments before touching the
+	// filesystem so untrusted @-references cannot probe paths outside f.root.
+	if id == "" || filepath.IsAbs(id) || strings.Contains(id, "..") || !filepath.IsLocal(id) {
+		return "", fmt.Errorf("resource: path %q is outside root", id)
+	}
+	absRoot, err := pathutil.CleanAbs(f.root)
+	if err != nil {
+		return "", err
+	}
 	// id is the path after @ (e.g. "src/main.go")
-	target := filepath.Join(f.root, id)
+	target := filepath.Clean(filepath.Join(absRoot, id))
+	rootPrefix := absRoot
+	if !strings.HasSuffix(rootPrefix, string(os.PathSeparator)) {
+		rootPrefix += string(os.PathSeparator)
+	}
+	if target != absRoot && !strings.HasPrefix(target, rootPrefix) {
+		return "", fmt.Errorf("resource: path %q is outside root", id)
+	}
 
 	// Security: resolve symlinks in the directory components of the path and
 	// verify the resolved location stays within the root. This prevents an
@@ -486,10 +511,6 @@ func (f *FileResolver) Load(ctx context.Context, id string) (string, error) {
 	// above and the open (eliminating the TOCTOU window that plain O_NOFOLLOW
 	// leaves on non-final path segments). O_NONBLOCK prevents blocking on a
 	// FIFO before Stat verifies IsRegular.
-	absRoot, err := pathutil.CleanAbs(f.root)
-	if err != nil {
-		return "", err
-	}
 	resolvedRoot := absRoot
 	if eval, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
 		resolvedRoot = eval

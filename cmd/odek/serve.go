@@ -2276,7 +2276,7 @@ func handleWS(store *session.Store, resources *resource.Registry, resolved confi
 			// Panic-safe Busy pairing and turn-context cleanup.
 			defer func() {
 				if approver != nil {
-					approver.SetTurnContext(nil)
+					approver.ClearTurnContext()
 				}
 				sid := effectiveSessionID
 				if conv.sess != nil {

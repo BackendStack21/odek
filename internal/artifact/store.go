@@ -256,13 +256,9 @@ func fileSHA256(path string, limit int64) (string, error) {
 	return hashLimitedCtx(context.Background(), f, limit)
 }
 
-// hashLimited hashes r, reading at most limit+1 bytes. Reading more than
-// limit is an error: the caller bounded the source by limit, so a longer
-// read means the source grew (or was misbounded) — fail closed.
-func hashLimited(r io.Reader, limit int64) (string, error) {
-	return hashLimitedCtx(context.Background(), r, limit)
-}
-
+// hashLimitedCtx hashes r, reading at most limit+1 bytes while honoring ctx.
+// Reading more than limit is an error: the caller bounded the source by limit,
+// so a longer read means the source grew (or was misbounded) — fail closed.
 func hashLimitedCtx(ctx context.Context, r io.Reader, limit int64) (string, error) {
 	h := sha256.New()
 	lr := io.LimitReader(r, limit+1)

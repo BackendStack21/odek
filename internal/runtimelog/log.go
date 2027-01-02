@@ -783,12 +783,13 @@ func safeMetadataString(s string) bool {
 					return false
 				}
 			default:
-				if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("_.-", r)) {
-					return false
+				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("_.-", r) {
+					if depth == 1 {
+						paramLen++
+					}
+					continue
 				}
-				if depth == 1 {
-					paramLen++
-				}
+				return false
 			}
 		}
 		return depth == 0 && hasParam

@@ -1038,20 +1038,37 @@ func (s *Store) rememberPrompts(id string, msgs []Message, gen uint64) {
 
 type redactMemo struct {
 	n    int
-	hash [32]byte
+	hash [2]uint64
 	gen  uint64
 }
 
-// redactPrefixHash hashes every message field covered by save-time redaction
-// across msgs[:n] so any mutation below RedactBoundary (including ToolCalls,
-// ThinkingBlocks, ReasoningDetails, or earlier messages) invalidates the skip.
-func redactPrefixHash(msgs []Message, n int) [32]byte {
-	h := sha256.New()
+var (
+	redactSeedA = maphash.MakeSeed()
+	redactSeedB = maphash.MakeSeed()
+)
+
+// redactPrefixHash fingerprints every message field covered by save-time
+// redaction across msgs[:n] using dual process-keyed maphash seeds (for
+// in-memory memo invalidation only) so any mutation below RedactBoundary
+// invalidates the skip.
+func redactPrefixHash(msgs []Message, n int) [2]uint64 {
+	var ha, hb maphash.Hash
+	ha.SetSeed(redactSeedA)
+	hb.SetSeed(redactSeedB)
 	var lenBuf [8]byte
+	writeBytes := func(b []byte) {
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(b)))
+		ha.Write(lenBuf[:])
+		ha.Write(b)
+		hb.Write(lenBuf[:])
+		hb.Write(b)
+	}
 	writeStr := func(s string) {
 		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(s)))
-		_, _ = h.Write(lenBuf[:])
-		_, _ = h.Write([]byte(s))
+		ha.Write(lenBuf[:])
+		ha.WriteString(s)
+		hb.Write(lenBuf[:])
+		hb.WriteString(s)
 	}
 	for i := 0; i < n && i < len(msgs); i++ {
 		m := msgs[i]
@@ -1060,25 +1077,23 @@ func redactPrefixHash(msgs []Message, n int) [32]byte {
 		writeStr(m.ReasoningContent)
 		writeStr(m.ThinkingSignature)
 		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(m.ThinkingBlocks)))
-		_, _ = h.Write(lenBuf[:])
+		ha.Write(lenBuf[:])
+		hb.Write(lenBuf[:])
 		for _, tb := range m.ThinkingBlocks {
 			writeStr(tb.Text)
 			writeStr(tb.Signature)
 		}
-		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(m.ReasoningDetails)))
-		_, _ = h.Write(lenBuf[:])
-		_, _ = h.Write(m.ReasoningDetails)
+		writeBytes(m.ReasoningDetails)
 		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(m.ToolCalls)))
-		_, _ = h.Write(lenBuf[:])
+		ha.Write(lenBuf[:])
+		hb.Write(lenBuf[:])
 		for _, tc := range m.ToolCalls {
 			writeStr(tc.ID)
 			writeStr(tc.Function.Name)
 			writeStr(tc.Function.Arguments)
 		}
 	}
-	var sum [32]byte
-	h.Sum(sum[:0])
-	return sum
+	return [2]uint64{ha.Sum64(), hb.Sum64()}
 }
 
 func (s *Store) redactPrefixUnchanged(id string, msgs []Message, n int, gen uint64) bool {

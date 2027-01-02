@@ -262,16 +262,3 @@ func extractFirstLine(raw []byte, cap int) string {
 	}
 	return string(runes)
 }
-
-// firstLine reads the first line of a file, capped. Best-effort: an
-// unreadable file yields an empty summary (the ref stays valid).
-func firstLine(path string, cap int) string {
-	f, err := openRegularNoFollow(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	buf := make([]byte, cap*4)
-	n, _ := f.Read(buf)
-	return extractFirstLine(buf[:n], cap)
-}

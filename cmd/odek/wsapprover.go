@@ -161,6 +161,13 @@ func (a *wsApprover) SetTurnContext(ctx context.Context) {
 	a.cancelMu.Unlock()
 }
 
+// ClearTurnContext detaches the active turn's context once a turn completes.
+func (a *wsApprover) ClearTurnContext() {
+	a.cancelMu.Lock()
+	a.turnCtx = nil
+	a.cancelMu.Unlock()
+}
+
 // isTurnCancelled reports whether the active turn context has already ended.
 func (a *wsApprover) isTurnCancelled() bool {
 	a.cancelMu.Lock()
