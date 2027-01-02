@@ -132,6 +132,9 @@ func sidecarDetect(ctx context.Context, g Guard, content string, cfg *Config) (R
 		return Result{}, fmt.Errorf("%w: %d bytes at max_text_length %d need up to %d windows (max %d)", errSidecarOversize, len(content), limit, bound, maxSidecarWindows)
 	}
 	windows := sidecarWindows(content, limit)
+	if len(windows) > maxSidecarWindows {
+		return Result{}, fmt.Errorf("%w: %d bytes at max_text_length %d produced %d windows (max %d)", errSidecarOversize, len(content), limit, len(windows), maxSidecarWindows)
+	}
 	for i := 0; i < len(windows); i += sidecarBatchSize {
 		batch := windows[i:min(i+sidecarBatchSize, len(windows))]
 		results, err := g.DetectBatch(ctx, batch)
@@ -151,10 +154,11 @@ func sidecarDetect(ctx context.Context, g Guard, content string, cfg *Config) (R
 }
 
 // sidecarWindows splits content into windows of at most limit bytes that cut
-// only at rune boundaries and overlap their neighbour by a quarter of the
-// limit, so a phrase straddling a cut is seen whole by at least one window
-// when it is shorter than the overlap. A limit shorter than one rune still
-// advances by a whole rune.
+// at rune boundaries when valid UTF-8 is present and overlap their neighbour by
+// a quarter of the limit, so a phrase straddling a cut is seen whole by at
+// least one window when it is shorter than the overlap. Backtracking for a
+// rune start is bounded to utf8.UTFMax-1 bytes so invalid UTF-8 continuation
+// runs cannot cause quadratic scans or 1-byte windows.
 func sidecarWindows(content string, limit int) []string {
 	overlap := limit / 4
 	var out []string
@@ -164,10 +168,13 @@ func sidecarWindows(content string, limit int) []string {
 		if end >= len(content) {
 			return append(out, content[start:])
 		}
-		for end > start && !utf8.RuneStart(content[end]) {
-			end--
+		cut := end
+		for steps := 0; steps < utf8.UTFMax-1 && cut > start && !utf8.RuneStart(content[cut]); steps++ {
+			cut--
 		}
-		if end == start {
+		if cut > start && utf8.RuneStart(content[cut]) {
+			end = cut
+		} else if cut == start {
 			_, size := utf8.DecodeRuneInString(content[start:])
 			end = start + size
 		}
@@ -176,8 +183,14 @@ func sidecarWindows(content string, limit int) []string {
 			return out
 		}
 		next := end - overlap
-		for next > start && !utf8.RuneStart(content[next]) {
-			next--
+		if next > start {
+			aligned := next
+			for steps := 0; steps < utf8.UTFMax-1 && aligned > start && !utf8.RuneStart(content[aligned]); steps++ {
+				aligned--
+			}
+			if aligned > start && utf8.RuneStart(content[aligned]) {
+				next = aligned
+			}
 		}
 		if next <= start {
 			next = end

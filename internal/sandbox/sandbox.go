@@ -270,7 +270,7 @@ func BuildRunArgs(cfg Config, containerName, workdir, image string) []string {
 	}
 
 	for _, vol := range cfg.Volumes {
-		sanitized, ok := sanitizeVolumeMount(vol, workdir)
+		sanitized, ok := sanitizeVolumeMountWithReadonly(vol, workdir, cfg.Readonly)
 		if !ok {
 			continue
 		}
@@ -279,6 +279,20 @@ func BuildRunArgs(cfg Config, containerName, workdir, image string) []string {
 
 	args = append(args, image, "sleep", "infinity")
 	return args
+}
+
+// allowedVolumeOptions is the strict allowlist of Docker bind-mount options
+// permitted on user-configured sandbox volumes. Mount propagation flags
+// (shared, rshared, slave, rslave) and arbitrary flags are rejected.
+var allowedVolumeOptions = map[string]bool{
+	"ro":         true,
+	"rw":         true,
+	"cached":     true,
+	"delegated":  true,
+	"consistent": true,
+	"z":          true,
+	"Z":          true,
+	"nocopy":     true,
 }
 
 // sanitizeVolumeMount validates and canonicalises a user-supplied docker -v
@@ -290,13 +304,23 @@ func BuildRunArgs(cfg Config, containerName, workdir, image string) []string {
 //   - Any ".." component is rejected.
 //   - The resolved host path must be inside workdir.
 //   - The resolved host path must not match ForbiddenMountPrefixes.
-//   - Symlinks are rejected (they could point outside workdir).
+//   - Symlinks (including dangling or inaccessible ancestor symlinks) are rejected.
+//   - Container destination (when present) must be absolute without "..", and
+//     mount options must come from allowedVolumeOptions.
 //
 // The returned string uses the resolved absolute host path so Docker does not
 // interpret a relative path relative to the daemon's working directory.
 func sanitizeVolumeMount(vol, workdir string) (string, bool) {
-	// Docker volume format: host[:container[:options]]. We only need the host.
-	parts := strings.SplitN(vol, ":", 2)
+	return sanitizeVolumeMountWithReadonly(vol, workdir, false)
+}
+
+func sanitizeVolumeMountWithReadonly(vol, workdir string, forceReadonly bool) (string, bool) {
+	// Docker volume format: host[:container[:options]].
+	parts := strings.Split(vol, ":")
+	if len(parts) > 3 {
+		fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting malformed volume mount %q (too many colon-separated segments)\n", vol)
+		return "", false
+	}
 	host := strings.TrimSpace(parts[0])
 	if host == "" {
 		fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting malformed volume mount %q (empty host path)\n", vol)
@@ -307,6 +331,56 @@ func sanitizeVolumeMount(vol, workdir string) (string, bool) {
 	if hasDotDotComponent(host) {
 		fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting volume mount %q (contains ..)\n", vol)
 		return "", false
+	}
+
+	// Validate optional container destination and mount options.
+	var dest string
+	var opts []string
+	if len(parts) >= 2 {
+		dest = strings.TrimSpace(parts[1])
+		hasDestDotDot := false
+		for _, seg := range strings.Split(dest, "/") {
+			if seg == ".." {
+				hasDestDotDot = true
+				break
+			}
+		}
+		if dest == "" || !strings.HasPrefix(dest, "/") || hasDestDotDot {
+			fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting malformed volume mount %q (container target must be an absolute path without ..)\n", vol)
+			return "", false
+		}
+	}
+	if len(parts) == 3 {
+		rawOpts := strings.TrimSpace(parts[2])
+		if rawOpts == "" {
+			fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting malformed volume mount %q (empty mount options)\n", vol)
+			return "", false
+		}
+		for _, opt := range strings.Split(rawOpts, ",") {
+			opt = strings.TrimSpace(opt)
+			if !allowedVolumeOptions[opt] {
+				fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting volume mount %q (disallowed mount option %q)\n", vol, opt)
+				return "", false
+			}
+			opts = append(opts, opt)
+		}
+	}
+	if forceReadonly {
+		filtered := make([]string, 0, len(opts)+1)
+		hasRO := false
+		for _, opt := range opts {
+			if opt == "rw" {
+				continue
+			}
+			if opt == "ro" {
+				hasRO = true
+			}
+			filtered = append(filtered, opt)
+		}
+		if !hasRO {
+			filtered = append(filtered, "ro")
+		}
+		opts = filtered
 	}
 
 	// Resolve to an absolute path. Relative paths are interpreted relative to
@@ -330,11 +404,39 @@ func sanitizeVolumeMount(vol, workdir string) (string, bool) {
 		return "", false
 	}
 
-	// Reject symlinks — they could escape the working directory even if the
-	// link itself is inside it. Lstat only inspects the final component.
-	if info, err := os.Lstat(absHost); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting volume mount %q (symlinks are not allowed)\n", vol)
+	// Inspect every component under absWorkdir with Lstat so a symlink
+	// (including a dangling symlink or one pointing into a root-only directory
+	// that yields EACCES) or any non-ENOENT stat failure inside an accessible
+	// working directory fails closed.
+	_, workdirStatErr := os.Lstat(absWorkdir)
+	if workdirStatErr == nil {
+		if rel, relErr := filepath.Rel(absWorkdir, absHost); relErr == nil && rel != "." {
+			cur := absWorkdir
+			for _, comp := range strings.Split(rel, string(filepath.Separator)) {
+				if comp == "" || comp == "." {
+					continue
+				}
+				cur = filepath.Join(cur, comp)
+				info, lerr := os.Lstat(cur)
+				if lerr != nil {
+					if os.IsNotExist(lerr) {
+						break
+					}
+					fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting volume mount %q (cannot stat %s: %v)\n", vol, cur, lerr)
+					return "", false
+				}
+				if info.Mode()&os.ModeSymlink != 0 {
+					fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting volume mount %q (symlinks are not allowed)\n", vol)
+					return "", false
+				}
+			}
+		} else if info, lerr := os.Lstat(absHost); lerr == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting volume mount %q (symlinks are not allowed)\n", vol)
+				return "", false
+			}
+		} else if !os.IsNotExist(lerr) {
+			fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting volume mount %q (cannot stat %s: %v)\n", vol, absHost, lerr)
 			return "", false
 		}
 	}
@@ -374,11 +476,19 @@ func sanitizeVolumeMount(vol, workdir string) (string, bool) {
 	}
 
 	// Rebuild the mount with the canonical absolute host path.
-	rest := ""
-	if len(parts) == 2 {
-		rest = ":" + parts[1]
+	if dest == "" {
+		if len(opts) > 0 {
+			// A bare host path without a container destination cannot carry
+			// options in docker -v syntax; reject when readonly is forced.
+			fmt.Fprintf(os.Stderr, "odek: WARNING: rejecting volume mount %q (missing container destination under readonly sandbox)\n", vol)
+			return "", false
+		}
+		return absHost, true
 	}
-	return absHost + rest, true
+	if len(opts) > 0 {
+		return absHost + ":" + dest + ":" + strings.Join(opts, ","), true
+	}
+	return absHost + ":" + dest, true
 }
 
 // underForbiddenPrefix reports whether the requested host path (raw or

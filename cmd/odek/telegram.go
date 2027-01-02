@@ -31,6 +31,7 @@ import (
 	"github.com/BackendStack21/odek/internal/loop"
 	"github.com/BackendStack21/odek/internal/memory"
 	"github.com/BackendStack21/odek/internal/memory/extended"
+	"github.com/BackendStack21/odek/internal/redact"
 	"github.com/BackendStack21/odek/internal/render"
 	"github.com/BackendStack21/odek/internal/schedule"
 	"github.com/BackendStack21/odek/internal/session"
@@ -990,7 +991,7 @@ func telegramCmd(args []string) error {
 			if err != nil {
 				return fmt.Sprintf("❌ %v", err), nil
 			}
-			content = telegramPlanViewTruncate(content)
+			content = telegramPlanViewTruncate(redact.RedactSecrets(content))
 			return fmt.Sprintf("📄 *Plan: `%s`*\n\n%s", matched, content), nil
 		}
 
@@ -1960,13 +1961,14 @@ func runChatTurn(
 				sessionManager, resolved, systemMessage, log)
 		})
 	telegramDanger := buildTelegramDangerConfig(resolved)
-	tools := builtinTools(telegramDanger, nil, approver, resolved.MaxConcurrency, resolved.APIKey, toolConfigFromResolved(resolved), sessionManager.Store)
+	tcfg := headlessToolConfig(resolved, telegramDanger)
+	tcfg.TelegramChatID = chatID
+	tools := builtinTools(telegramDanger, nil, approver, resolved.MaxConcurrency, resolved.APIKey, tcfg, sessionManager.Store)
 	tools = appendBackgroundTools(tools, bgRT)
 	tools = scopeSessionSearchToChat(tools, chatID)
 
 	// Voice-reply speech backend: built once per turn only when the operator
 	// enabled tts.telegram_voice_replies with a provider-backed TTS backend.
-	tcfg := toolConfigFromResolved(resolved)
 	var voiceSpeech speechBackend
 	if tcfg.TTS.TelegramVoiceReplies && tcfg.TTS.Backend == config.TTSBackendProvider {
 		voiceSpeech = newSpeechClient(tcfg.TTS, tcfg.STT, tcfg.SpeechOptions)

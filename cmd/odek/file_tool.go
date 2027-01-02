@@ -899,7 +899,11 @@ func (t *searchFilesTool) searchContent(args searchFilesArgs) (string, error) {
 	if target, ok := fileToolSymlinkDirRoot(args.Path); ok {
 		walkRoot = target
 	}
+	ctx := t.toolCtx()
 	err = filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
+		if ctx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if err != nil {
 			return nil // skip inaccessible files
 		}
@@ -973,6 +977,13 @@ func (t *searchFilesTool) searchContent(args searchFilesArgs) (string, error) {
 			return nil
 		}
 
+		// Bound per-file work to match read_file's size limit so huge files
+		// cannot stall or monopolize a search turn.
+		if info.Size() > maxFileReadBytes {
+			skipped = append(skipped, fmt.Sprintf("%s: exceeds %d-byte scan cap", path, maxFileReadBytes))
+			return nil
+		}
+
 		// Skip binary files — single open for check then search
 		f, err := openRegularNoFollow(path)
 		if err != nil {
@@ -998,12 +1009,15 @@ func (t *searchFilesTool) searchContent(args searchFilesArgs) (string, error) {
 			return nil
 		}
 
-		// Search line by line
-
-		scanner := bufio.NewScanner(f)
+		// Search line by line, bounded to maxFileReadBytes even if the file
+		// grows while being scanned.
+		scanner := bufio.NewScanner(io.LimitReader(f, maxFileReadBytes))
 		scanner.Buffer(scanBuf, 1024*1024)
 		lineNum := 0
 		for scanner.Scan() {
+			if ctx.Err() != nil {
+				return filepath.SkipAll
+			}
 			lineNum++
 			line := scanner.Text()
 			if re.MatchString(line) {

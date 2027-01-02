@@ -457,17 +457,17 @@ func (it *item) body(u *UI, v ktui.View, skip int) int {
 	case it.bad:
 		st = th.bad
 	}
-	it.plain.Wrap = true
-	it.plain.Style = func(int) ktui.Style { return st }
-	if it.kind == tool {
-		it.plain.Style = it.tint.style(th, it.shown, st)
-	}
 	step := isStep(it.kind)
 	if step {
 		v.CutLeft(gutter)
 	}
 	if it.live || !it.whole {
 		it.shown, it.whole = it.text(), !it.live
+	}
+	it.plain.Wrap = true
+	it.plain.Style = func(int) ktui.Style { return st }
+	if it.kind == tool {
+		it.plain.Style = it.tint.style(th, it.shown, st)
 	}
 	it.plain.Draw(ktui.View{W: v.W}, it.shown)
 	total := it.plain.Lines()

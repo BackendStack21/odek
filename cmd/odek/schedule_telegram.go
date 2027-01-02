@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BackendStack21/odek/internal/redact"
 	"github.com/BackendStack21/odek/internal/schedule"
 	"github.com/BackendStack21/odek/internal/telegram"
 )
@@ -59,14 +60,16 @@ func telegramScheduleReply(chatID int64, userID int64, argsStr string, st *sched
 	sub = strings.ToLower(strings.TrimSpace(sub))
 	rest = strings.TrimSpace(rest)
 
-	// Read-only verbs — always available.
+	// Read-only verbs — always available; non-operators cannot inspect
+	// another Telegram chat's job details via view, and secrets are redacted.
+	isAdmin := canManageSchedule(chatID, userID, adminChats, adminUsers)
 	switch sub {
 	case "", "help":
 		return scheduleTelegramUsage(), ""
 	case "list", "ls":
 		return scheduleTelegramList(st), ""
 	case "view", "show":
-		return scheduleTelegramView(st, rest), ""
+		return scheduleTelegramViewForChat(st, rest, chatID, isAdmin), ""
 	case "next":
 		return scheduleTelegramNext(st, rest), ""
 	}
@@ -75,7 +78,7 @@ func telegramScheduleReply(chatID int64, userID int64, argsStr string, st *sched
 	if !allowManage {
 		return "🔒 Managing schedules from Telegram is disabled (`schedules.allow_telegram_management = false`). Use `odek schedule` on the host.", ""
 	}
-	if !canManageSchedule(chatID, userID, adminChats, adminUsers) {
+	if !isAdmin {
 		return "🔒 Schedule management is restricted to configured operator chats/users (`schedules.telegram_admin_chats` / `telegram_admin_users`). Read-only commands (list/view/next) still work.", ""
 	}
 	switch sub {
@@ -141,13 +144,17 @@ func scheduleTelegramList(st *schedule.Store) string {
 		}
 		fmt.Fprintf(&b, "%s `%s` `%s`%s\n   next %s\n", onOff, j.ID, j.Cron, last, next)
 		if j.Name != "" {
-			fmt.Fprintf(&b, "   _%s_\n", j.Name)
+			fmt.Fprintf(&b, "   _%s_\n", redact.RedactSecrets(j.Name))
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
 func scheduleTelegramView(st *schedule.Store, id string) string {
+	return scheduleTelegramViewForChat(st, id, 0, true)
+}
+
+func scheduleTelegramViewForChat(st *schedule.Store, id string, chatID int64, isAdmin bool) string {
 	tz := defaultScheduleTZ()
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -160,6 +167,9 @@ func scheduleTelegramView(st *schedule.Store, id string) string {
 	if !ok {
 		return fmt.Sprintf("❌ No job with ID `%s`.", id)
 	}
+	if !isAdmin && job.Deliver.Kind == schedule.DeliverTelegram && job.Deliver.ChatID != 0 && job.Deliver.ChatID != chatID {
+		return fmt.Sprintf("❌ No job with ID `%s`.", id)
+	}
 	state, _ := st.LoadState()
 	status := "enabled"
 	if !job.Enabled {
@@ -168,14 +178,14 @@ func scheduleTelegramView(st *schedule.Store, id string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "⏰ *Job* `%s` (%s)\n", job.ID, status)
 	if job.Name != "" {
-		fmt.Fprintf(&b, "*Name:* %s\n", job.Name)
+		fmt.Fprintf(&b, "*Name:* %s\n", redact.RedactSecrets(job.Name))
 	}
 	fmt.Fprintf(&b, "*Cron:* `%s`\n", job.Cron)
 	if job.Timezone != "" {
 		fmt.Fprintf(&b, "*TZ:* %s\n", job.Timezone)
 	}
 	fmt.Fprintf(&b, "*Deliver:* %s\n", deliverString(job.Deliver))
-	fmt.Fprintf(&b, "*Task:* %s\n", job.Task)
+	fmt.Fprintf(&b, "*Task:* %s\n", redact.RedactSecrets(job.Task))
 	if rs, ok := state[job.ID]; ok {
 		if rs.LastStatus != "" {
 			when := rs.LastRun
@@ -194,7 +204,7 @@ func scheduleTelegramView(st *schedule.Store, id string) string {
 			}
 		}
 		if rs.LastError != "" {
-			fmt.Fprintf(&b, "*Error:* %s\n", rs.LastError)
+			fmt.Fprintf(&b, "*Error:* %s\n", redact.RedactSecrets(rs.LastError))
 		}
 	}
 	if s, err := jobSchedule(job, tz); err == nil {

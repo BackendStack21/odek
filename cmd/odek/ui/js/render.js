@@ -1304,12 +1304,13 @@ export function addSubagentGroup(command) {
 
   const group = document.createElement('div');
   group.className = 'subagent-group';
+  document.getElementById?.('messages')?.querySelectorAll?.('#sa-grid')?.forEach(el => el.removeAttribute('id'));
   group.innerHTML = subagentHeadHTML(tasks.length) + '<div class="subagent-grid" id="sa-grid"></div>';
   insertTurnWork(group, 'tool');
   S.subagentGroup = group;
   teach('swarm', 'tip: click a chip for the agent log · inspector Now lists every agent');
 
-  const grid = group.querySelector('#sa-grid');
+  const grid = group.querySelector('.subagent-grid');
   tasks.forEach((task, i) => {
     const card = document.createElement('div');
     card.className = 'subagent-card queued';
@@ -1336,37 +1337,49 @@ export function addSubagentGroup(command) {
 // closing tags never land in the last task's summary.
 function parseSubagentResults(output) {
   const lines = resultDisplayText(output || '', 'delegate_tasks').split('\n');
-  let currentTaskIdx = -1;
-  const taskResults = {};
+  const taskResults = Object.create(null);
+  let expectedIdx = 0;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const taskMatch = line.match(/─── Task (\d+):/);
-    if (taskMatch) {
-      currentTaskIdx = parseInt(taskMatch[1]) - 1;
-      // Collect JSON from subsequent lines
-      const jsonLines = [];
-      for (let j = i + 1; j < lines.length; j++) {
-        const nextLine = lines[j];
-        if (nextLine.startsWith('─── Task ')) break;
-        if (nextLine.startsWith('📋')) continue;
-        jsonLines.push(nextLine);
-      }
-      const jsonStr = jsonLines.join('\n').trim();
-      try {
-        taskResults[currentTaskIdx] = JSON.parse(jsonStr);
-      } catch {
-        // Current runtimes emit a bounded human-readable headline. Read status
-        // only from its first line; summary text cannot override the outcome.
-        const headline=jsonLines.find(line=>line.trim()) || '';
-        const status=headline.match(/^status: (success|error|cancelled|timeout|partial|budget_exceeded|budget_exhausted|unknown)(?:\s|$)/)?.[1];
-        taskResults[currentTaskIdx] = {
-          status:status || 'unknown', summary:jsonStr,
-          tokens_used:Number(headline.match(/~(\d+) tokens/)?.[1] || 0),
-          iterations:Number(headline.match(/(\d+) iterations/)?.[1] || 0),
-        };
-      }
+    const taskMatch = line.match(/^─── Task (\d+): .* ───$/);
+    if (!taskMatch) continue;
+    const currentTaskIdx = parseInt(taskMatch[1], 10) - 1;
+    // Ignore duplicate or out-of-order headers forged inside a task's summary.
+    if (currentTaskIdx !== expectedIdx || currentTaskIdx in taskResults) continue;
+    expectedIdx++;
+
+    const jsonLines = [];
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const nextLine = lines[j];
+      const nextMatch = nextLine.match(/^─── Task (\d+): .* ───$/);
+      if (nextMatch && parseInt(nextMatch[1], 10) - 1 === expectedIdx) break;
+      if (nextLine.startsWith('📋')) continue;
+      jsonLines.push(nextLine);
     }
+    const jsonStr = jsonLines.join('\n').trim();
+    let parsed = null;
+    try {
+      const candidate = JSON.parse(jsonStr);
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsed = candidate;
+      }
+    } catch { /* fall through to human-readable format */ }
+    if (parsed) {
+      taskResults[currentTaskIdx] = parsed;
+    } else {
+      // Current runtimes emit a bounded human-readable headline. Read status
+      // only from its first line; summary text cannot override the outcome.
+      const headline=jsonLines.find(l=>l.trim()) || '';
+      const status=headline.match(/^status: (success|error|cancelled|timeout|partial|budget_exceeded|budget_exhausted|unknown)(?:\s|$)/)?.[1];
+      taskResults[currentTaskIdx] = {
+        status:status || 'unknown', summary:jsonStr,
+        tokens_used:Number(headline.match(/~(\d+) tokens/)?.[1] || 0),
+        iterations:Number(headline.match(/(\d+) iterations/)?.[1] || 0),
+      };
+    }
+    i = j - 1;
   }
   return taskResults;
 }
@@ -1417,15 +1430,17 @@ function finalizeSubagentCard(card, result, keepStatus = false) {
 export function completeSubagents(output) {
   if (!S.subagentGroup) return;
 
+  const group = S.subagentGroup;
   const taskResults = parseSubagentResults(output);
-  const cards = S.subagentGroup.querySelectorAll('.subagent-card');
+  const cards = group.querySelectorAll('.subagent-card');
   cards.forEach((card, i) => {
     // Cards already finalized by a subagent_state finished transition keep
     // their pill/status — but still get the full result details (summary,
     // files, tokens) which only the batch result carries.
     finalizeSubagentCard(card, taskResults[i], card.dataset.finalized === '1');
   });
-  refreshSubagentHead(S.subagentGroup);
+  refreshSubagentHead(group);
+  S.subagentGroup = null;
 
   pruneMessages();
   scrollBottom();

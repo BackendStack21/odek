@@ -23,17 +23,17 @@ func CleanAbs(path string) (string, error) {
 // ResolveDirSymlinks returns the absolute, cleaned path with all directory
 // symlinks resolved. The final path component is left untouched so callers can
 // still enforce O_NOFOLLOW on it. Missing directory components are appended
-// to the resolved nearest existing ancestor.
+// to the resolved nearest existing ancestor; dangling or permission-denied
+// ancestor symlinks are followed via Readlink (bounded to prevent loops) so
+// they cannot masquerade as ordinary missing subdirectories inside a root.
 func ResolveDirSymlinks(path string) string {
 	abs, err := CleanAbs(path)
 	if err != nil {
 		return path
 	}
 
-	// Resolve the nearest existing ancestor, then append the missing suffix.
-	// Resolving only filepath.Dir(abs) falls back lexically when any parent is
-	// absent, allowing an existing symlink ancestor to be hidden behind a new
-	// child path that Docker will create on the host.
+	const maxSymlinkHops = 40
+	hops := 0
 	cur := filepath.Dir(abs)
 	suffix := []string{filepath.Base(abs)}
 	for {
@@ -42,6 +42,21 @@ func ResolveDirSymlinks(path string) string {
 				resolved = filepath.Join(resolved, suffix[i])
 			}
 			return resolved
+		}
+		if info, lerr := os.Lstat(cur); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return ""
+			}
+			target, rerr := os.Readlink(cur)
+			if rerr != nil {
+				return ""
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(cur), target)
+			}
+			cur = filepath.Clean(target)
+			continue
 		}
 		parent := filepath.Dir(cur)
 		name := filepath.Base(cur)

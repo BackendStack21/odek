@@ -225,6 +225,46 @@ func (s *Store) Put(job Job) error {
 	return s.saveDoc(doc)
 }
 
+// UpdateExisting atomically updates an existing job by ID under both the
+// in-process mutex and the advisory file lock. If the job does not exist (for
+// example, it was concurrently deleted), it returns (Job{}, false, nil) without
+// re-inserting it.
+func (s *Store) UpdateExisting(job Job) (Job, bool, error) {
+	if err := job.Validate(); err != nil {
+		return Job{}, false, err
+	}
+	if job.ID == "" {
+		return Job{}, false, fmt.Errorf("schedule: UpdateExisting requires a job ID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	release, err := s.fileLock()
+	if err != nil {
+		return Job{}, false, err
+	}
+	defer release()
+	doc, err := s.loadDoc()
+	if err != nil {
+		return Job{}, false, err
+	}
+	for i := range doc.Jobs {
+		if doc.Jobs[i].ID == job.ID {
+			if job.CreatedAt.IsZero() {
+				job.CreatedAt = doc.Jobs[i].CreatedAt
+			}
+			doc.Jobs[i] = job
+			if err := s.saveDoc(doc); err != nil {
+				return Job{}, false, err
+			}
+			if !job.Enabled {
+				s.clearProjectedNextLocked(job.ID)
+			}
+			return job, true, nil
+		}
+	}
+	return Job{}, false, nil
+}
+
 // Remove deletes a job (and its runtime state) by ID. Removing a job that
 // does not exist returns an error so the CLI can report it.
 func (s *Store) Remove(id string) error {

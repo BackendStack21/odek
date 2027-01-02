@@ -232,7 +232,10 @@ func (b *tuiBackend) approval(q approvalRequest, answer func(string)) tui.Approv
 		a.Title = "Run this command?" // every other tool says its name
 	}
 	a.Fact, a.Explanation = q.about.Fact, q.about.Claim
-	cut := displayCut.MatchString(q.Command + q.about.Fact)
+	if q.about == (approvalAbout{}) && q.Description != "" {
+		a.Fact = q.Description
+	}
+	cut := displayCut.MatchString(q.Command + a.Fact)
 	if q.Friction {
 		a.Reason = fmt.Sprintf("You approved %d of these within a minute. %s", q.FrictionApprovals, reason)
 	} else if cut {

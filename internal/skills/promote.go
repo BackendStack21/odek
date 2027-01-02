@@ -70,7 +70,14 @@ func IsPromotedContent(userDir, name string, content []byte) bool {
 // isPromotedContent reports whether this exact skill file content was
 // operator-promoted (hash recorded in the trusted registry).
 func isPromotedContent(userDir, name string, content []byte) bool {
-	if userDir == "" {
+	sum := sha256.Sum256(content)
+	return isPromotedHash(userDir, name, hex.EncodeToString(sum[:]))
+}
+
+// isPromotedHash reports whether a precomputed SHA-256 hex digest of skill
+// bytes matches the operator-promoted entry for name in userDir.
+func isPromotedHash(userDir, name, contentHash string) bool {
+	if userDir == "" || contentHash == "" {
 		return false
 	}
 	data, err := os.ReadFile(promotedRegistryPath(userDir))
@@ -81,6 +88,5 @@ func isPromotedContent(userDir, name string, content []byte) bool {
 	if err := json.Unmarshal(data, &reg); err != nil {
 		return false
 	}
-	sum := sha256.Sum256(content)
-	return reg[name] == hex.EncodeToString(sum[:])
+	return reg[name] == contentHash
 }

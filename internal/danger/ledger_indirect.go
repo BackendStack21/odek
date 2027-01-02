@@ -1,6 +1,9 @@
 package danger
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // Indirect program delivery for the unread-script gate. A script can reach an
 // interpreter without appearing as its path operand: a reader piped into a
@@ -16,7 +19,7 @@ var pipeFeedReaders = map[string]bool{
 	"cat": true, "tac": true, "head": true, "tail": true, "nl": true, "rev": true,
 	"bat": true, "sed": true, "grep": true, "egrep": true, "fgrep": true, "rg": true,
 	"awk": true, "gawk": true, "mawk": true, "nawk": true, "cut": true, "sort": true,
-	"uniq": true, "tee": true, "base64": true, "zcat": true, "gzcat": true,
+	"uniq": true, "tee": true, "base64": true, "base32": true, "zcat": true, "gzcat": true,
 	"bzcat": true, "xzcat": true, "gunzip": true, "column": true, "fold": true,
 	"expand": true, "unexpand": true, "paste": true, "tr": true, "dos2unix": true,
 }
@@ -66,6 +69,7 @@ func stdinProgramStage(name string, inner []string) bool {
 	if !isScriptInterpreter(name) {
 		return false
 	}
+	isShell := pipedShells[name]
 	sawS := false
 	for i := 1; i < len(inner); i++ {
 		t := inner[i]
@@ -78,14 +82,22 @@ func stdinProgramStage(name string, inner []string) bool {
 			return false
 		case t == "-" || isStdinDevice(t):
 		case t == "--":
+		case isShell && (t == "-o" || t == "+o" || t == "-O" || t == "+O"):
+			i++ // shell option name follows
+		case isShell && strings.HasPrefix(t, "+") && len(t) > 1:
+			// Shell +e/+x/+u flags do not name a script operand.
 		case strings.HasPrefix(t, "-"):
 			switch t {
 			case "-s":
 				sawS = true
-			case "-m", "-p", "--eval", "--print", "-i", "--interactive":
+			case "-m", "-p", "--eval", "--print":
 				return false // module run / expression: stdin is data
 			case "-W", "-X", "-r", "--require", "--import":
 				i++ // option value
+			default:
+				if isShell && !strings.HasPrefix(t, "--") && strings.ContainsRune(t[1:], 's') {
+					sawS = true
+				}
 			}
 		default:
 			if !sawS {
@@ -181,7 +193,7 @@ func decodesContent(stage []string) bool {
 		return true
 	case compressors[name]:
 		return hasFlag('d', "--decompress", "--uncompress", "--decode")
-	case name == "base64" || name == "basenc":
+	case name == "base64" || name == "base32" || name == "basenc":
 		return hasFlag('d', "--decode") || hasAny(inner[1:], "-D")
 	case name == "openssl":
 		return hasAny(inner[1:], "-d", "-decrypt", "-dec")
@@ -318,7 +330,10 @@ func fdExecutionFiles(tokens []string, cwd string, written map[string]bool) []st
 // isStdinDevice reports whether tok names the process's standard input as a
 // file, so an interpreter given it as its script reads the program from stdin.
 func isStdinDevice(tok string) bool {
-	switch tok {
+	if tok == "" {
+		return false
+	}
+	switch filepath.Clean(tok) {
 	case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0":
 		return true
 	}

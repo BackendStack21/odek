@@ -139,9 +139,17 @@ func jqDumpsEnvironment(name string, tokens []string) bool {
 			continue
 		}
 		if strings.HasPrefix(tok, "-") && tok != "-" {
-			if tok == "-f" || strings.HasPrefix(tok, "--from-file") {
-				// The program is a file; its content is the read ledger's
-				// business, not a word here.
+			if tok == "-f" || tok == "--from-file" || strings.HasPrefix(tok, "--from-file=") {
+				var target string
+				if strings.HasPrefix(tok, "--from-file=") {
+					target = strings.TrimPrefix(tok, "--from-file=")
+				} else if i+1 < len(tokens) {
+					target = tokens[i+1]
+				}
+				if target == "" || target == "-" || isStdinDevice(target) || strings.Contains(target, dynamicSubstToken) {
+					return true
+				}
+				// Regular filter file; its content is not on the command line.
 				return false
 			}
 			continue

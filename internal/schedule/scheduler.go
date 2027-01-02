@@ -96,7 +96,7 @@ func New(store *Store, runner Runner, deliverer Deliverer, opts Options) *Schedu
 	if opts.ReloadEvery <= 0 {
 		opts.ReloadEvery = defaultReloadEvery
 	}
-	if opts.RunTimeout == 0 {
+	if opts.RunTimeout <= 0 {
 		opts.RunTimeout = defaultRunTimeout
 	}
 	if opts.Logger == nil {
@@ -161,7 +161,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 			// Earliest fire is (about) due — loop and fireDue handles it.
 		case <-reload.C:
 			timer.Stop()
-			if m := s.store.ModTime(); m.After(lastMod) {
+			if m := s.store.ModTime(); !m.Equal(lastMod) {
 				lastMod = m
 				s.log.Info("scheduler: schedules changed, reloading")
 				s.reconcile(s.opts.Now())

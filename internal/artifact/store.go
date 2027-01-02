@@ -1,11 +1,13 @@
 package artifact
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -41,17 +43,28 @@ const MaxArtifactBytes int64 = 64 << 20
 // The artifact content is only ever read to compute the verification hash; it
 // is never returned to the caller.
 func Validate(ref Ref, roots []string) (string, error) {
-	return validate(ref, roots, true)
+	return validate(context.Background(), ref, roots, true)
+}
+
+// ValidateCtx is Validate with cancellation support during SHA-256 hashing.
+func ValidateCtx(ctx context.Context, ref Ref, roots []string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return validate(ctx, ref, roots, true)
 }
 
 // ValidateMetadata validates the schema, path confinement, type, size, and hash
 // syntax without reading file content. Callers must verify the digest against
 // the bytes they actually read before exposing those bytes.
 func ValidateMetadata(ref Ref, roots []string) (string, error) {
-	return validate(ref, roots, false)
+	return validate(context.Background(), ref, roots, false)
 }
 
-func validate(ref Ref, roots []string, verifyHash bool) (string, error) {
+func validate(ctx context.Context, ref Ref, roots []string, verifyHash bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("artifact %q: %w", ref.ID, err)
+	}
 	if ref.Schema != SchemaArtifactRef {
 		return "", fmt.Errorf("artifact schema %q does not match %q", ref.Schema, SchemaArtifactRef)
 	}
@@ -99,7 +112,7 @@ func validate(ref Ref, roots []string, verifyHash bool) (string, error) {
 		return "", fmt.Errorf("artifact %q: resolve absolute path: %w", ref.ID, err)
 	}
 
-	inside, err := insideRoots(resolved, roots)
+	matchedRoot, inside, err := matchingRoot(resolved, roots)
 	if err != nil {
 		return "", fmt.Errorf("artifact %q: %w", ref.ID, err)
 	}
@@ -107,7 +120,19 @@ func validate(ref Ref, roots []string, verifyHash bool) (string, error) {
 		return "", fmt.Errorf("artifact %q resolves outside every configured artifact root", ref.ID)
 	}
 
-	f, err := openArtifactReadOnly(resolved)
+	// Open through os.OpenRoot so intermediate directory components cannot be
+	// swapped to symlinks between EvalSymlinks and open.
+	rel, err := filepath.Rel(matchedRoot, resolved)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("artifact %q resolves outside every configured artifact root", ref.ID)
+	}
+	rootDir, err := os.OpenRoot(matchedRoot)
+	if err != nil {
+		return "", fmt.Errorf("artifact %q: open root: %w", ref.ID, err)
+	}
+	defer rootDir.Close()
+
+	f, err := openArtifactInRoot(rootDir, rel)
 	if err != nil {
 		return "", fmt.Errorf("artifact %q: open: %w", ref.ID, err)
 	}
@@ -144,7 +169,7 @@ func validate(ref Ref, roots []string, verifyHash bool) (string, error) {
 		if !verifyHash {
 			return resolved, nil
 		}
-		sum, err := hashLimited(f, fi.Size())
+		sum, err := hashLimitedCtx(ctx, f, fi.Size())
 		if err != nil {
 			return "", fmt.Errorf("artifact %q: hash: %w", ref.ID, err)
 		}
@@ -156,12 +181,18 @@ func validate(ref Ref, roots []string, verifyHash bool) (string, error) {
 	return resolved, nil
 }
 
-// insideRoots reports whether resolved lies inside at least one root. Roots
+// insideRoots reports whether resolved lies inside at least one root.
+func insideRoots(resolved string, roots []string) (bool, error) {
+	_, ok, err := matchingRoot(resolved, roots)
+	return ok, err
+}
+
+// matchingRoot returns the resolved confining root containing resolved. Roots
 // are resolved the same way as the artifact path (absolute + symlink
 // evaluation) so a root that is itself a symlink still confines correctly.
 // Roots that do not resolve (missing, dangling) are skipped — they cannot
 // confine anything.
-func insideRoots(resolved string, roots []string) (bool, error) {
+func matchingRoot(resolved string, roots []string) (string, bool, error) {
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
 			// filepath.Abs("") is the process cwd; a blank entry must confine
@@ -170,7 +201,7 @@ func insideRoots(resolved string, roots []string) (bool, error) {
 		}
 		absRoot, err := filepath.Abs(root)
 		if err != nil {
-			return false, fmt.Errorf("resolve artifact root %q: %w", root, err)
+			return "", false, fmt.Errorf("resolve artifact root %q: %w", root, err)
 		}
 		resolvedRoot, err := filepath.EvalSymlinks(absRoot)
 		if err != nil {
@@ -183,10 +214,10 @@ func insideRoots(resolved string, roots []string) (bool, error) {
 			prefix += string(filepath.Separator)
 		}
 		if resolved == resolvedRoot || strings.HasPrefix(resolved, prefix) {
-			return true, nil
+			return resolvedRoot, true, nil
 		}
 	}
-	return false, nil
+	return "", false, nil
 }
 
 // isLowerHexSHA256 reports whether s is exactly 64 lowercase hex characters.
@@ -222,20 +253,39 @@ func fileSHA256(path string, limit int64) (string, error) {
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("not a regular file")
 	}
-	return hashLimited(f, limit)
+	return hashLimitedCtx(context.Background(), f, limit)
 }
 
 // hashLimited hashes r, reading at most limit+1 bytes. Reading more than
 // limit is an error: the caller bounded the source by limit, so a longer
 // read means the source grew (or was misbounded) — fail closed.
 func hashLimited(r io.Reader, limit int64) (string, error) {
+	return hashLimitedCtx(context.Background(), r, limit)
+}
+
+func hashLimitedCtx(ctx context.Context, r io.Reader, limit int64) (string, error) {
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(r, limit+1))
-	if err != nil {
-		return "", err
-	}
-	if n > limit {
-		return "", fmt.Errorf("content is at least %d bytes; the absolute artifact cap is %d bytes", n, limit)
+	lr := io.LimitReader(r, limit+1)
+	buf := make([]byte, 32*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := lr.Read(buf)
+		if n > 0 {
+			total += int64(n)
+			if total > limit {
+				return "", fmt.Errorf("content is at least %d bytes; the absolute artifact cap is %d bytes", total, limit)
+			}
+			_, _ = h.Write(buf[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

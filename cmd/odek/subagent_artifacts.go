@@ -175,52 +175,83 @@ func scanArtifacts(dir string, budget int64) ([]artifact.Ref, []string) {
 			flags = append(flags, fmt.Sprintf("[artifact] dropped %q: task budget (%d bytes) exhausted", c.name, budget))
 			continue
 		}
-		f, err := os.Open(c.path)
+		remaining := budget - used
+		maxRead := remaining
+		if maxRead > artifact.MaxArtifactBytes {
+			maxRead = artifact.MaxArtifactBytes
+		}
+		f, err := openRegularNoFollow(c.path)
 		if err != nil {
 			flags = append(flags, fmt.Sprintf("[artifact] skipped %q: %v", c.name, err))
 			continue
 		}
+		st, statErr := f.Stat()
+		if statErr != nil || !st.Mode().IsRegular() {
+			f.Close()
+			flags = append(flags, fmt.Sprintf("[artifact] skipped %q: not a regular file", c.name))
+			continue
+		}
 		h := sha256.New()
-		_, err = io.Copy(h, f)
+		var headBuf [maxArtifactSummaryLine * 4]byte
+		headLen := 0
+		var actualSize int64
+		lr := io.LimitReader(f, maxRead+1)
+		buf := make([]byte, 32*1024)
+		for {
+			n, rerr := lr.Read(buf)
+			if n > 0 {
+				if headLen < len(headBuf) {
+					copied := copy(headBuf[headLen:], buf[:n])
+					headLen += copied
+				}
+				actualSize += int64(n)
+				_, _ = h.Write(buf[:n])
+			}
+			if rerr == io.EOF {
+				err = nil
+				break
+			}
+			if rerr != nil {
+				err = rerr
+				break
+			}
+		}
 		f.Close()
 		if err != nil {
 			flags = append(flags, fmt.Sprintf("[artifact] skipped %q: hash failed: %v", c.name, err))
 			continue
 		}
-		used += c.size
+		if actualSize > maxRead {
+			flags = append(flags, fmt.Sprintf("[artifact] dropped %q: grew past limit (%d bytes)", c.name, maxRead))
+			continue
+		}
+		used += actualSize
 
 		id := sanitizeArtifactID(c.name)
 		if id == "" {
 			id = fmt.Sprintf("artifact-%d", len(refs)+1)
 		}
+		sizeCopy := actualSize
 		ref := artifact.Ref{
 			Schema:    artifact.SchemaArtifactRef,
 			ID:        id,
 			URI:       artifact.FileURI(c.path),
 			MediaType: mediaTypeFor(c.name),
 			SHA256:    hex.EncodeToString(h.Sum(nil)),
-			SizeBytes: &c.size,
-			Summary:   firstLine(c.path, maxArtifactSummaryLine),
+			SizeBytes: &sizeCopy,
+			Summary:   extractFirstLine(headBuf[:headLen], maxArtifactSummaryLine),
 		}
 		refs = append(refs, ref)
 	}
 	return refs, flags
 }
 
-// firstLine reads the first line of a file, capped. Best-effort: an
-// unreadable file yields an empty summary (the ref stays valid).
-func firstLine(path string, cap int) string {
-	f, err := os.Open(path)
-	if err != nil {
+// extractFirstLine trims a byte prefix to its first line, capped in runes.
+func extractFirstLine(raw []byte, cap int) string {
+	if len(raw) == 0 {
 		return ""
 	}
-	defer f.Close()
-	buf := make([]byte, cap*4)
-	n, _ := f.Read(buf)
-	if n == 0 {
-		return ""
-	}
-	line := string(buf[:n])
+	line := string(raw)
 	if i := strings.IndexByte(line, '\n'); i >= 0 {
 		line = line[:i]
 	}
@@ -230,4 +261,17 @@ func firstLine(path string, cap int) string {
 		runes = runes[:cap]
 	}
 	return string(runes)
+}
+
+// firstLine reads the first line of a file, capped. Best-effort: an
+// unreadable file yields an empty summary (the ref stays valid).
+func firstLine(path string, cap int) string {
+	f, err := openRegularNoFollow(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	buf := make([]byte, cap*4)
+	n, _ := f.Read(buf)
+	return extractFirstLine(buf[:n], cap)
 }

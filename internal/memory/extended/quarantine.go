@@ -151,6 +151,48 @@ func (q *Quarantine) ListEntries() ([]QuarantinedAtom, error) {
 	return atoms, nil
 }
 
+// EvictOldestToFit drops the oldest quarantined atoms until the serialized
+// quarantine file is at most maxBytes (or quarantine is empty), returning the
+// number of entries removed. This bounds quarantine without evicting trusted
+// live user atoms.
+func (q *Quarantine) EvictOldestToFit(maxBytes int64) (int, error) {
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	release, err := q.acquireLock()
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+
+	entries, err := q.loadLocked()
+	if err != nil || len(entries) == 0 {
+		return 0, err
+	}
+	// Sort oldest-first so the stalest quarantine entries are evicted first.
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].QuarantinedAt.Before(entries[j].QuarantinedAt)
+	})
+	removed := 0
+	for len(entries) > 0 {
+		b, merr := json.Marshal(entries)
+		if merr == nil && int64(len(b)) <= maxBytes {
+			break
+		}
+		entries = entries[1:]
+		removed++
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	if err := q.saveLocked(entries); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
 // EvictExpired removes quarantined atoms older than ttlDays, returning the
 // number removed. ttlDays <= 0 disables expiration.
 func (q *Quarantine) EvictExpired(ttlDays int) (int, error) {

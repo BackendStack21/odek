@@ -337,9 +337,13 @@ func pathOutsideRoots(p string, roots []string) bool {
 
 // resolveExistingPrefix resolves symlinks in abs. When abs itself cannot be
 // resolved (it does not exist yet), the deepest ancestor that can be is
-// resolved and the unresolved tail is joined back on. ok is false only when
-// no ancestor resolves at all.
+// resolved and the unresolved tail is joined back on. Dangling or
+// permission-denied symlinks are followed via Readlink (with a hop bound) so
+// they cannot be treated as missing paths inside a trusted root. ok is false
+// when resolution fails or hits a symlink loop.
 func resolveExistingPrefix(abs string) (string, bool) {
+	const maxSymlinkHops = 40
+	hops := 0
 	tail := ""
 	cur := abs
 	for {
@@ -348,6 +352,21 @@ func resolveExistingPrefix(abs string) (string, bool) {
 				return r, true
 			}
 			return filepath.Join(r, tail), true
+		}
+		if info, lerr := os.Lstat(cur); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return "", false
+			}
+			target, rerr := os.Readlink(cur)
+			if rerr != nil {
+				return "", false
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(cur), target)
+			}
+			cur = filepath.Clean(target)
+			continue
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {

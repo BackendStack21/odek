@@ -1321,6 +1321,7 @@ func expandEnv(s string) string {
 			i = j + 1 + len(name) + 2 // ${VAR}
 		}
 		buf.WriteString(providerEnv(name))
+		j = i - 1
 	}
 	buf.WriteString(s[i:])
 	return buf.String()
@@ -4105,6 +4106,10 @@ func clampProjectBackground(global, project *BackgroundFileConfig) {
 			project.MaxOutputBytes = &c
 		}
 	}
+	if project.Notify != nil && *project.Notify != backgroundNotifyOff && *project.Notify != backgroundNotifyObserve {
+		fmt.Fprintf(os.Stderr, "odek: WARNING: ignoring invalid background.notify=%q from project config (%s)\n", *project.Notify, ProjectConfigPath())
+		project.Notify = nil
+	}
 	if global == nil {
 		return
 	}
@@ -4113,7 +4118,7 @@ func clampProjectBackground(global, project *BackgroundFileConfig) {
 		project.Enabled = nil // global-off wins
 	}
 	if global.Notify != nil && *global.Notify == backgroundNotifyOff &&
-		project.Notify != nil && *project.Notify == backgroundNotifyObserve {
+		project.Notify != nil && *project.Notify != backgroundNotifyOff {
 		fmt.Fprintf(os.Stderr, "odek: WARNING: ignoring background.notify=%q from project config (%s) — notices are off in ~/.odek/config.json\n", *project.Notify, ProjectConfigPath())
 		project.Notify = nil // global-off wins
 	}

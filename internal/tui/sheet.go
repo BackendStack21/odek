@@ -125,6 +125,7 @@ func (s *approvalSheet) armed(u *UI) bool { return s.seen && s.lasts(u, s.quiet(
 func (s *approvalSheet) disarm() {
 	s.end()
 	s.held = ""
+	s.word.Set("")
 }
 
 func (s *approvalSheet) wrap(w int) {
@@ -310,21 +311,24 @@ func (s *approvalSheet) handle(u *UI, ev ktui.Event) {
 		}
 	}
 	if s.Typed {
+		ready := s.seen && s.size[0] >= minSheet
 		switch {
 		case ev.Key == ktui.KeyEnter:
-			if s.word.Text == "approve" && now.Sub(s.typed) >= typeAtLeast {
+			if ready && s.word.Text == "approve" && now.Sub(s.typed) >= typeAtLeast {
 				u.settleApproval(s, "approve")
 				return
 			}
 			s.word.Set("")
 		case ev.Key.Rune() != 0 && s.word.Text == "":
-			if armed {
+			if ready && armed {
 				s.typed = now
 				s.word.Handle(ev)
 				return
 			}
 		case ev.Key.Rune() != 0 || ev.Key == ktui.KeyBackspace:
-			s.word.Handle(ev)
+			if ready && s.word.Text != "" {
+				s.word.Handle(ev)
+			}
 			return
 		}
 	} else if armed {

@@ -80,19 +80,19 @@ func sandboxWriteFile(containerName, hostPath string, data []byte, mode os.FileM
 		return err
 	}
 
-	// Write content to a host temp file. docker cp needs a real file path.
-	tmpFile, err := os.CreateTemp("", "odek-sandbox-write-*")
+	// Write content to a host temp file inside a private 0700 directory so
+	// Chmod(mode) never creates a world-readable window in /tmp.
+	tmpDir, err := os.MkdirTemp("", "odek-sandbox-write-*")
+	if err != nil {
+		return fmt.Errorf("cannot create temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	tmpPath := filepath.Join(tmpDir, "payload")
+	tmpFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("cannot create temp file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	removeTmp := true
-	defer func() {
-		if removeTmp {
-			os.Remove(tmpPath)
-		}
-	}()
-
 	if _, err := tmpFile.Write(data); err != nil {
 		tmpFile.Close()
 		return fmt.Errorf("cannot write temp file: %w", err)
@@ -120,7 +120,5 @@ func sandboxWriteFile(containerName, hostPath string, data []byte, mode os.FileM
 		return fmt.Errorf("cannot copy file to container: %w\n%s", err, string(out))
 	}
 
-	removeTmp = false
-	os.Remove(tmpPath)
 	return nil
 }

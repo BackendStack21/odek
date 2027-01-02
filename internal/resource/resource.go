@@ -449,7 +449,13 @@ func validateSearchQuery(query string) error {
 // nor advertise: odek trust anchors, home credential directories, shell rc
 // files, credential-shaped file names and system secret files.
 func protectedTarget(root, path string) bool {
-	return danger.IsSensitiveReadPath(pathutil.ResolveDirSymlinks(root), path)
+	resolvedRoot := pathutil.ResolveDirSymlinks(root)
+	if abs, err := pathutil.CleanAbs(root); err == nil {
+		if eval, err := filepath.EvalSymlinks(abs); err == nil {
+			resolvedRoot = eval
+		}
+	}
+	return danger.IsSensitiveReadPath(resolvedRoot, path)
 }
 
 func (f *FileResolver) Load(ctx context.Context, id string) (string, error) {
@@ -475,14 +481,30 @@ func (f *FileResolver) Load(ctx context.Context, id string) (string, error) {
 		return "", fmt.Errorf("resource: %q is a protected path and cannot be referenced", id)
 	}
 
-	// Open with O_NOFOLLOW to atomically prevent the final component from
-	// being a symlink. If the path is a symlink, the open fails with ELOOP —
-	// closing the TOCTOU window between a separate Lstat check and the read.
-	// O_NONBLOCK guards against special files: opening a FIFO with no
-	// writer blocks in the syscall forever (ctx is not observable there),
-	// and the FIFO's zero size would pass the cap below leaving ReadAll
-	// unbounded. For regular files O_NONBLOCK is a no-op.
-	fd, err := os.OpenFile(resolvedTarget, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	// Open confined to the resolved root via os.OpenRoot so an intermediate
+	// directory component cannot be swapped to a symlink between the check
+	// above and the open (eliminating the TOCTOU window that plain O_NOFOLLOW
+	// leaves on non-final path segments). O_NONBLOCK prevents blocking on a
+	// FIFO before Stat verifies IsRegular.
+	absRoot, err := pathutil.CleanAbs(f.root)
+	if err != nil {
+		return "", err
+	}
+	resolvedRoot := absRoot
+	if eval, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+		resolvedRoot = eval
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedTarget)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("resource: path %q is outside root", id)
+	}
+	rootDir, err := os.OpenRoot(resolvedRoot)
+	if err != nil {
+		return "", err
+	}
+	defer rootDir.Close()
+
+	fd, err := rootDir.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}

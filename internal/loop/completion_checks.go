@@ -20,6 +20,13 @@ func (e *Engine) recordPlanCheckResult(epoch uint64, tc session.ToolCall, callID
 			// Failed verification may itself leave partial effects. Earlier
 			// checks cannot establish the state after that failure.
 			e.planStore.InvalidateChecks()
+		} else {
+			fx := e.executionEffects(tc)
+			mutatingShell := (tc.Function.Name == "shell" || tc.Function.Name == "terminal") && shellEffectOf(tc.Function.Arguments) == shellChanges
+			if len(fx.writes) > 0 || mutatingShell {
+				e.planStore.InvalidateChecks()
+				epoch = e.planStore.CheckEpoch()
+			}
 		}
 		if e.planStore.CheckEpoch() == epoch {
 			e.planStore.RecordCheckOutcome(epoch, tc.Function.Name, tc.Function.Arguments, callID, failed)

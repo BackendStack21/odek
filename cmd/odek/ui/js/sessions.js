@@ -328,6 +328,8 @@ export async function loadAndRenderSession(sid) {
 
     // Ask the server to adopt the session on this connection (restores the
     // memory buffer into the agent). Non-fatal when the socket is closed.
+    S.pendingSessionNew = false;
+    cancelSessionNewRetry();
     if (S.ws && S.ws.readyState === WebSocket.OPEN) {
       S.ws.send(JSON.stringify({
         type: 'session_switch',

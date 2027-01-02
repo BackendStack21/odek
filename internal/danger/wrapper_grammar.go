@@ -32,7 +32,7 @@ var wrapperSpecs = map[string]optSpec{
 		"append flush force quiet return"), 'c', "--command"),
 	"arch":   wrapperGrammar("", []string{"-arch", "-e", "-d"}, "", ""),
 	"watch":  wrapperGrammar("n", nil, "interval equexit", "differences precise no-title beep errexit chgexit color exec no-linewrap"),
-	"strace": wrapperGrammar("aAbeEIoOpPsSuX", nil, "output attach trace", ""),
+	"strace": wrapperGrammar("abeEIoOpPsSuX", nil, "output attach trace", ""),
 	"sudo": wrapperGrammar("CDghprTtUu", nil, "user group chdir host prompt role type command-timeout other-user chroot close-from",
 		"preserve-env login shell stdin non-interactive background askpass edit help list validate version "+
 			"remove-timestamp reset-timestamp set-home bell preserve-groups"),

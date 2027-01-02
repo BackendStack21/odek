@@ -4,9 +4,14 @@ package flock
 
 import (
 	"errors"
+	"os"
 
 	"golang.org/x/sys/windows"
 )
+
+func openLockFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+}
 
 func lockFile(fd int) error {
 	h := windows.Handle(fd)

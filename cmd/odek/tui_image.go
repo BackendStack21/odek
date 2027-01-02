@@ -12,6 +12,7 @@ import (
 	_ "image/gif" // formats that can be shown
 	"image/jpeg"
 	_ "image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,7 +195,19 @@ func (g grabber) run(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if file != "" {
-		return os.ReadFile(file)
+		f, err := os.Open(file)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, maxTUIImage+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > maxTUIImage {
+			return nil, errors.New("screenshot exceeds maximum size")
+		}
+		return data, nil
 	}
 	return out.data.Bytes(), nil
 }

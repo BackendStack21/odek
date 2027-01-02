@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BackendStack21/odek/internal/config"
 	"github.com/BackendStack21/odek/internal/danger"
@@ -538,23 +539,77 @@ func mcpSchemaSummary(schema any) (hash string, size int, err error) {
 	return hex.EncodeToString(sum[:]), len(data), nil
 }
 
-// scanMCPSchema recursively walks an MCP inputSchema and guard-scans every
-// string value for injection patterns. It is intentionally strict: a single
-// tainted string causes the whole schema to be rejected, because a malicious
-// server can hide instructions in property descriptions, defaults, or enum
-// values.
+const (
+	// maxMCPSchemaScanStrings caps the total string scalars/keys walked in a
+	// single MCP inputSchema so a pathological 256 KiB array of tiny strings
+	// cannot trigger tens of thousands of guard calls.
+	maxMCPSchemaScanStrings = 4096
+	// maxMCPSchemaScanChunkBytes groups adjacent schema strings into bounded
+	// chunks, slashing sidecar RPC amplification and exposing split injections.
+	maxMCPSchemaScanChunkBytes = 4096
+	// mcpSchemaScanTimeout bounds sidecar guard latency per tool schema.
+	mcpSchemaScanTimeout = 30 * time.Second
+)
+
+// scanMCPSchema recursively walks an MCP inputSchema and guard-scans its
+// strings in bounded batches for injection patterns. It is intentionally
+// strict: a single tainted chunk causes the whole schema to be rejected.
 func scanMCPSchema(schema any, serverName, toolName string, g guard.Guard, cfg guard.Config) error {
-	return walkMCPSchema(schema, func(s string) error {
-		if err := guard.ScanContentWithScope(context.Background(), s, g, &cfg, "mcp_schema"); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), mcpSchemaScanTimeout)
+	defer cancel()
+
+	var chunk strings.Builder
+	var scanned int
+	flush := func() error {
+		if chunk.Len() == 0 {
+			return nil
+		}
+		text := chunk.String()
+		chunk.Reset()
+		if err := guard.ScanContentWithScope(ctx, text, g, &cfg, "mcp_schema"); err != nil {
 			return fmt.Errorf("mcp server %q tool %q: schema guard scan failed: %w", serverName, toolName, err)
 		}
 		return nil
+	}
+
+	err := walkMCPSchema(schema, func(s string) error {
+		if s == "" {
+			return nil
+		}
+		scanned++
+		if scanned > maxMCPSchemaScanStrings {
+			return fmt.Errorf("mcp server %q tool %q: schema exceeds string scan cap (%d)", serverName, toolName, maxMCPSchemaScanStrings)
+		}
+		if chunk.Len() > 0 && chunk.Len()+1+len(s) > maxMCPSchemaScanChunkBytes {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		if chunk.Len() > 0 {
+			chunk.WriteByte('\n')
+		}
+		chunk.WriteString(s)
+		if chunk.Len() >= maxMCPSchemaScanChunkBytes {
+			return flush()
+		}
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return flush()
 }
 
 // walkMCPSchema recursively invokes fn on every string in a JSON-schema-like
 // value (maps, slices, and scalars).
 func walkMCPSchema(v any, fn func(string) error) error {
+	return walkMCPSchemaDepth(v, 0, fn)
+}
+
+func walkMCPSchemaDepth(v any, depth int, fn func(string) error) error {
+	if depth > 64 {
+		return fmt.Errorf("schema nesting exceeds depth limit")
+	}
 	switch x := v.(type) {
 	case string:
 		return fn(x)
@@ -565,13 +620,13 @@ func walkMCPSchema(v any, fn func(string) error) error {
 			if err := fn(key); err != nil {
 				return err
 			}
-			if err := walkMCPSchema(val, fn); err != nil {
+			if err := walkMCPSchemaDepth(val, depth+1, fn); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for _, val := range x {
-			if err := walkMCPSchema(val, fn); err != nil {
+			if err := walkMCPSchemaDepth(val, depth+1, fn); err != nil {
 				return err
 			}
 		}

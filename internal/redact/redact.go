@@ -57,7 +57,7 @@ var patternsHead = []*regexp.Regexp{
 	// server-to-server, refresh).
 	regexp.MustCompile(`ghp_[a-zA-Z0-9]{36,}`),
 	regexp.MustCompile(`gh[ours]_[a-zA-Z0-9]{36,}`),
-	regexp.MustCompile(`github_pat_[a-zA-Z0-9]{22,}`),
+	regexp.MustCompile(`github_pat_[a-zA-Z0-9]{22,}(?:_[a-zA-Z0-9]{20,})?`),
 
 	// npm, GitLab personal, and PyPI API tokens.
 	regexp.MustCompile(`npm_[a-zA-Z0-9]{36,}`),
@@ -78,8 +78,8 @@ var patternsHead = []*regexp.Regexp{
 	regexp.MustCompile(`-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?-----END PGP PRIVATE KEY BLOCK-----`),
 
 	// JWT tokens (three base64url segments separated by dots)
-	// Minimum ~40 chars to avoid matching short dotted strings
-	regexp.MustCompile(`eyJ[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,}`),
+	// Minimum ~50 chars overall to catch compact JWTs while avoiding short dotted strings
+	regexp.MustCompile(`eyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{20,}`),
 }
 
 // patterns is the full ordered list. Credential-named assignments are
@@ -95,8 +95,8 @@ var patternsTail = []*regexp.Regexp{
 	// Gate: every match begins with "authorization" in some letter case.
 	gated(regexp.MustCompile(`(?i)Authorization["'\x60]?\s*[:=]\s*["'\x60]?(?:Bearer|Token|ApiKey|Bot|OAuth|Negotiate|Digest)\s+([a-zA-Z0-9+/=._~-]{20,})`), literals(folded("authorization"))),
 
-	// Slack bot tokens: xoxb-, xoxp-
-	regexp.MustCompile(`xox[abpose]-[0-9]{10,}-[0-9]{10,}-[a-zA-Z0-9]{24,}`),
+	// Slack tokens: xoxb-, xoxp- (2 or 3 numeric segments), etc.
+	regexp.MustCompile(`xox[abpose]-(?:[0-9]{10,}-){2,3}[a-zA-Z0-9]{24,}`),
 	// Slack app tokens: xapp-1-<app id>-<install id>-<secret>
 	regexp.MustCompile(`xapp-1-[A-Za-z0-9]+-[0-9]{8,}-[0-9a-zA-Z]{24,}`),
 

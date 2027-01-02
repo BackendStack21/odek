@@ -69,16 +69,18 @@ func replCmd(args []string) error {
 	if err := requireAPIKey(resolved); err != nil {
 		return err
 	}
+	// Resuming a sandboxed session requires sandboxing explicitly so a missing
+	// Docker daemon fails closed rather than silently running on the host.
+	if sess != nil && sess.Sandbox && !resolved.Sandbox {
+		resolved.Sandbox = true
+		resolved.SandboxExplicit = true
+		fmt.Fprintf(os.Stderr, "odek: session was sandboxed — enabling sandbox\n")
+	}
+	applyImplicitSandboxDefault(&resolved)
 	if err := approveProjectSandbox(resolved, os.Stdin, os.Stdout); err != nil {
 		return err
 	}
 	systemMessage := buildSystemPrompt(resolved)
-
-	// session resume
-	if sess != nil && sess.Sandbox && !resolved.Sandbox {
-		resolved.Sandbox = true
-		fmt.Fprintf(os.Stderr, "odek: session was sandboxed — enabling sandbox\n")
-	}
 
 	// Create session if not resuming one — before tools are built so the
 	// background runtime can bind to the session id (bg_* jobs are
@@ -126,6 +128,12 @@ func replCmd(args []string) error {
 	if bgSandboxed {
 		sandboxCleanup = bgCleanup
 	}
+	sandboxOwned := false
+	defer func() {
+		if !sandboxOwned && sandboxCleanup != nil {
+			_ = sandboxCleanup()
+		}
+	}()
 
 	// Background commands: session-scoped runtime — jobs outlive turns but
 	// die at session end / process exit (deferred Shutdown). Nil when the
@@ -198,6 +206,7 @@ func replCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	sandboxOwned = true
 	defer agent.Close()
 	// File delegate_tasks artifacts under the interactive session so the
 	// store's OnDelete cascade owns their lifecycle.

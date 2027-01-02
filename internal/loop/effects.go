@@ -81,27 +81,29 @@ func effectsFor(tc session.ToolCall) callEffects {
 }
 
 func (e *Engine) executionEffects(tc session.ToolCall) callEffects {
-	if provider, ok := e.registry.Get(tc.Function.Name).(interface{ Effects(string) tool.Effects }); ok {
-		declared := provider.Effects(tc.Function.Arguments)
-		if declared.Unknown && len(declared.Reads) == 0 && len(declared.Writes) == 0 {
-			return effectsFor(tc)
-		}
-		fx := callEffects{unknown: declared.Unknown}
-		for _, p := range declared.Reads {
-			if p == "" {
-				fx.unknown = true
-			} else {
-				fx.reads = append(fx.reads, resourceIdentity(p))
+	if e.registry != nil {
+		if provider, ok := e.registry.Get(tc.Function.Name).(interface{ Effects(string) tool.Effects }); ok {
+			declared := provider.Effects(tc.Function.Arguments)
+			if declared.Unknown && len(declared.Reads) == 0 && len(declared.Writes) == 0 {
+				return effectsFor(tc)
 			}
-		}
-		for _, p := range declared.Writes {
-			if p == "" {
-				fx.unknown = true
-			} else {
-				fx.writes = append(fx.writes, resourceIdentity(p))
+			fx := callEffects{unknown: declared.Unknown}
+			for _, p := range declared.Reads {
+				if p == "" {
+					fx.unknown = true
+				} else {
+					fx.reads = append(fx.reads, resourceIdentity(p))
+				}
 			}
+			for _, p := range declared.Writes {
+				if p == "" {
+					fx.unknown = true
+				} else {
+					fx.writes = append(fx.writes, resourceIdentity(p))
+				}
+			}
+			return fx
 		}
-		return fx
 	}
 	return effectsFor(tc)
 }

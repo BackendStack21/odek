@@ -414,8 +414,10 @@ var curlSyntax = optSpec{
 			"socks4 socks4a socks5 socks5-gssapi-service socks5-hostname speed-limit speed-time stderr "+
 			"tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii "+
 			"unix-socket upload-file url url-query user user-agent variable vlan-priority write-out "+
-			"expand-data expand-form expand-header expand-json expand-url expand-output expand-request "+
-			"expand-user expand-cookie expand-referer expand-upload-file expand-write-out expand-url-query",
+			"expand-data expand-data-ascii expand-data-binary expand-data-raw expand-data-urlencode "+
+			"expand-form expand-form-string expand-header expand-proxy-header expand-json expand-url "+
+			"expand-output expand-request expand-user expand-cookie expand-referer expand-upload-file "+
+			"expand-write-out expand-url-query",
 		"netrc netrc-optional get head include insecure location silent show-error fail remote-name "+
 			"remote-name-all remote-header-name compressed verbose cert-status help version",
 	),
@@ -896,17 +898,27 @@ func socatTransfer(args []string, stdin bool) transferVerdict {
 		if strings.HasPrefix(tok, "-") && tok != "-" {
 			continue
 		}
-		kind := strings.ToUpper(tok)
-		if end := strings.IndexAny(kind, ":,"); end >= 0 {
-			kind = kind[:end]
-		}
-		switch {
-		case kind == "EXEC" || kind == "SYSTEM":
-			v.code = true
-		case strings.Contains(kind, "LISTEN") || strings.Contains(kind, "RECV") || kind == "TUN":
-			v.upload = true
-		case kind == "FILE" || kind == "OPEN" || kind == "GOPEN" || kind == "CREATE" || kind == "PIPE":
-			v.upload = true
+		for _, part := range strings.Split(tok, "!!") {
+			if part == "" {
+				continue
+			}
+			upper := strings.ToUpper(part)
+			end := strings.IndexAny(upper, ":,")
+			kind := upper
+			if end >= 0 {
+				kind = upper[:end]
+			}
+			switch {
+			case kind == "EXEC" || kind == "SYSTEM" || kind == "SHELL":
+				v.code = true
+			case strings.Contains(kind, "LISTEN") || strings.Contains(kind, "RECV") || kind == "TUN":
+				v.upload = true
+			case kind == "FILE" || kind == "OPEN" || kind == "GOPEN" || kind == "CREATE" || kind == "PIPE":
+				v.upload = true
+			case end < 0 && upper != "-" && upper != "STDIO" && upper != "STDIN" && upper != "STDOUT" && upper != "STDERR":
+				// Bare filesystem path operand is socat shorthand for GOPEN:<path>.
+				v.upload = true
+			}
 		}
 	}
 	return v

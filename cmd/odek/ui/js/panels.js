@@ -2,7 +2,7 @@
 // lives in the topbar session rail, not in the inspector.
 // Opened via the topbar button or ⌘. All data flows through js/api.js.
 import { S, getSessionToken } from './state.js';
-import { showToast, announce, escapeHtml, isDialogOpen, plural } from './utils.js';
+import { showToast, announce, escapeHtml, isDialogOpen, openDialog, plural } from './utils.js';
 import {
   getMemory, previewMemory, applyMemoryPreview, addMemoryFact, removeMemoryFact, promoteEpisode, discardEpisode, consolidateMemory,
   getSkills, getTools, promoteSkill,
@@ -558,7 +558,16 @@ async function refreshRuns() {
     if (!current()) return;
     const runs = (data && data.runs) || [];
     // Flicker guard: skip the rebuild when nothing changed.
-    const sig = JSON.stringify(runs.map(r => [r.id, r.status, r.error || '', r.updated_at || r.finished_at || '']));
+    const sig = JSON.stringify(runs.map(r => [
+      r.id,
+      r.status,
+      r.error || '',
+      r.ended_at || r.updated_at || r.finished_at || '',
+      (r.pending_approvals || []).map(a => a.id),
+      r.input_tokens || 0,
+      r.output_tokens || 0,
+      (r.result || '').length,
+    ]));
     if (sig === lastRunsSig && list && list.children.length) return;
     lastRunsSig = sig;
     const preserved=new Map();
@@ -1097,7 +1106,7 @@ async function loadConfig() {
     shut.textContent = 'shut down serve';
     shut.addEventListener('click', () => {
       const o = document.getElementById('shutdown-overlay');
-      if (o) o.classList.add('active');
+      if (o) openDialog(o);
       const inp = document.getElementById('shutdown-input');
       const btn = document.getElementById('shutdown-confirm');
       if (inp) { inp.value = ''; inp.focus(); }
@@ -1118,6 +1127,7 @@ document.getElementById('tools-search')?.addEventListener('input', loadTools);
 // Invalidate visible and hidden inspector contents together. Closing the drawer
 // alone leaves old forms, expanded details, and polling responses alive.
 S.resetPanels = () => {
+  lastRunsSig = '';
   stopRunPolling(); stopJobsPolling(); stopAgentsPolling(); stopPlanPolling();
   S.resetManagement?.();
   for (const id of ['jobs-list', 'agents-list', 'runs-list', 'events-list', 'config-list',

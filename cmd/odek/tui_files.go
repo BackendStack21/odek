@@ -64,10 +64,32 @@ func (b *tuiBackend) Attach(ctx context.Context, path string) (tui.Attachment, e
 	if !st.Mode().IsRegular() {
 		return tui.Attachment{}, errors.New("this is not a file")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxTUIImage+1))
+	if st.Size() > maxTUIImage {
+		return tui.Attachment{}, errors.New("files may have up to " + byteCount(maxTUIImage))
+	}
+	// Sniff the first 512 bytes so non-image files larger than maxTUIFile are
+	// rejected before buffering up to maxTUIImage (64 MiB) in memory.
+	head := make([]byte, 512)
+	hn, err := io.ReadFull(f, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return tui.Attachment{}, err
+	}
+	head = head[:hn]
+	readLimit := int64(maxTUIFile)
+	if strings.HasPrefix(http.DetectContentType(head), "image/") {
+		readLimit = maxTUIImage
+	}
+	if st.Size() > readLimit {
+		return tui.Attachment{}, errors.New("files may have up to " + byteCount(readLimit))
+	}
+	rest, err := io.ReadAll(io.LimitReader(f, readLimit-int64(len(head))+1))
 	if err != nil {
 		return tui.Attachment{}, err
 	}
+	if int64(len(head)+len(rest)) > readLimit {
+		return tui.Attachment{}, errors.New("files may have up to " + byteCount(readLimit))
+	}
+	data := append(head, rest...)
 	return newAttachment(ctx, danger.SanitizeInline(filepath.Base(full)), data)
 }
 

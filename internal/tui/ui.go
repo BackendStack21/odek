@@ -1228,7 +1228,7 @@ func (u *UI) apply(ev any) {
 		}
 		it.src.Reset()
 		it.src.WriteString(e.Output)
-		it.status, it.shown = cmp.Or(e.Outcome, "unknown"), ""
+		it.status, it.shown, it.whole = cmp.Or(e.Outcome, "unknown"), "", false
 		if !it.begin.IsZero() {
 			if d := u.now().Sub(it.begin); d >= 2*time.Second {
 				it.meta = seconds(d)
@@ -1458,7 +1458,7 @@ func (u *UI) subagent(e Subagent) {
 			it.meta += " " + e.Tool
 		}
 	}
-	it.shown = ""
+	it.shown, it.whole = "", false
 }
 
 // readDetail opens the viewer on what detail returns.

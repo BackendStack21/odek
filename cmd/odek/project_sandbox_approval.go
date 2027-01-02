@@ -251,11 +251,11 @@ func requireDockerfileBuildApproval() error {
 
 	projectDir, err := os.Getwd()
 	if err != nil {
-		return fmt.Errorf("dockerfile build approval: get working directory: %w", err)
+		return fmt.Errorf("%w: dockerfile build approval: get working directory: %w", errSandboxConfig, err)
 	}
 	projectDir, err = filepath.Abs(projectDir)
 	if err != nil {
-		return fmt.Errorf("dockerfile build approval: abs working directory: %w", err)
+		return fmt.Errorf("%w: dockerfile build approval: abs working directory: %w", errSandboxConfig, err)
 	}
 
 	sum := sha256.Sum256(data)
@@ -267,9 +267,10 @@ func requireDockerfileBuildApproval() error {
 		return nil
 	}
 	return fmt.Errorf(
-		"%s requires explicit approval before odek builds it — docker build executes\n"+
+		"%w: %s requires explicit approval before odek builds it — docker build executes\n"+
 			"repo-controlled RUN instructions with the entire working directory as build context.\n"+
 			"Approve interactively at startup, or set ODEK_APPROVE_PROJECT_SANDBOX=1",
+		errSandboxConfig,
 		sandbox.DockerfileName,
 	)
 }

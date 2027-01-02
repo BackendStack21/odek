@@ -547,8 +547,8 @@ func buildSandboxWrapper(containerName, command string, removePidfileOnExit bool
 		// Best-effort: the container may already be gone (session cleanup).
 		ctx, cancel := context.WithTimeout(context.Background(), sandboxKillFollowupTimeout)
 		defer cancel()
-		_ = exec.CommandContext(ctx, "docker", "exec", containerName, "sh", "-c",
-			"kill -KILL -$(cat "+pidFile+") 2>/dev/null; rm -f "+pidFile).Run()
+		killScript := "f=" + pidFile + `; if [ -f "$f" ] && [ ! -L "$f" ]; then IFS= read -r pid < "$f"; case "$pid" in ''|*[!0-9]*|0|1) ;; *) kill -KILL -- "-$pid" 2>/dev/null ;; esac; fi; rm -f "$f"`
+		_ = exec.CommandContext(ctx, "docker", "exec", containerName, "sh", "-c", killScript).Run()
 	}
 	return argv, followUp
 }

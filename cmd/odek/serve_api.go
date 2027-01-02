@@ -30,21 +30,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sort"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/BackendStack21/odek"
-	"github.com/BackendStack21/odek/internal/danger"
-
 	"github.com/BackendStack21/odek/internal/config"
+	"github.com/BackendStack21/odek/internal/danger"
 	"github.com/BackendStack21/odek/internal/guard"
 	"github.com/BackendStack21/odek/internal/llmclient"
 	"github.com/BackendStack21/odek/internal/loop"
 	"github.com/BackendStack21/odek/internal/memory"
+	"github.com/BackendStack21/odek/internal/redact"
 	"github.com/BackendStack21/odek/internal/session"
 	"github.com/BackendStack21/odek/internal/skills"
 )
@@ -795,7 +797,33 @@ type skillSummary struct {
 // NeedsReview (excluded from trigger matching until promoted).
 // skillReviewReadFile reads the SKILL.md whose hash binds a WebUI promote.
 // Tests replace it to simulate a file rewritten after the listing scan.
-var skillReviewReadFile = os.ReadFile
+var skillReviewReadFile = readSkillFileSafe
+
+func readSkillFileSafe(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file")
+	}
+	if st.Size() > skills.MaxSkillFileBytes {
+		return nil, fmt.Errorf("skill file exceeds maximum size")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, skills.MaxSkillFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > skills.MaxSkillFileBytes {
+		return nil, fmt.Errorf("skill file exceeds maximum size")
+	}
+	return data, nil
+}
 
 func handleSkills(sc skills.SkillsConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -1108,7 +1136,27 @@ func handleSkillPromote() http.HandlerFunc {
 // newConsolidator returns a memory manager that can ask the model to merge
 // facts, checked by the configured guard. The returned function is never nil.
 func newConsolidator(memoryDir string, resolved config.ResolvedConfig) (*memory.MemoryManager, func(), error) {
-	client, err := llmclient.Dial(resolved.Provider, resolved.Model, resolved.APIKey, resolved.BaseURL)
+	id := resolved.Provider
+	baseURL := resolved.BaseURL
+	if id == "" {
+		if inferred := llmclient.InferProvider(baseURL); inferred != "" {
+			id = inferred
+			baseURL = llmclient.CanonicalBaseURL(inferred, baseURL)
+		} else {
+			id = "deepseek"
+		}
+	}
+	s, err := llmclient.NewSDK(llmclient.Options{
+		Provider:  id,
+		Model:     resolved.Model,
+		APIKey:    resolved.APIKey,
+		BaseURL:   baseURL,
+		Providers: resolved.ProviderOverrides(),
+	})
+	if err != nil {
+		return nil, func() {}, err
+	}
+	client, err := llmclient.New(s, id, resolved.Model)
 	if err != nil {
 		return nil, func() {}, err
 	}
@@ -1172,7 +1220,7 @@ func handleMemoryConsolidate(memoryDir string, resolved config.ResolvedConfig) h
 				if errors.Is(err, errMemoryGuard) {
 					code = http.StatusServiceUnavailable
 				}
-				http.Error(w, err.Error(), code)
+				http.Error(w, redact.RedactSecrets(err.Error()), code)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -1185,13 +1233,13 @@ func handleMemoryConsolidate(memoryDir string, resolved config.ResolvedConfig) h
 			if errors.Is(err, errMemoryGuard) {
 				code = http.StatusServiceUnavailable
 			}
-			http.Error(w, err.Error(), code)
+			http.Error(w, redact.RedactSecrets(err.Error()), code)
 			return
 		}
 		if body.Mode == "preview" {
 			preview, err := mm.PreviewConsolidation(body.Target)
 			if err != nil {
-				http.Error(w, err.Error(), 400)
+				http.Error(w, redact.RedactSecrets(err.Error()), 400)
 				return
 			}
 			writeAPIJSON(w, 200, preview)
@@ -1202,7 +1250,7 @@ func handleMemoryConsolidate(memoryDir string, resolved config.ResolvedConfig) h
 			return
 		}
 		if err := mm.Consolidate(body.Target); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			http.Error(w, redact.RedactSecrets(err.Error()), http.StatusBadRequest)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

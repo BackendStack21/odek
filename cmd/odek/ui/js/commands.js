@@ -259,7 +259,8 @@ function activate(i) {
 export function dispatchSlash(raw) {
   const line = String(raw || '').trim();
   if (!line.startsWith('/')) return false;
-  const [cmd, ...rest] = line.slice(1).split(/\s+/);
+  const [rawCmd, ...rest] = line.slice(1).split(/\s+/);
+  const cmd = (rawCmd || '').toLowerCase();
   const arg = rest.join(' ');
   if (!onDispatch) return true;
   switch (cmd) {

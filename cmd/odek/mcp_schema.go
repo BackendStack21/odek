@@ -135,6 +135,12 @@ var mcpSchemaJSONTypes = map[string]bool{
 	"object": true, "array": true, "null": true,
 }
 
+const (
+	maxMCPSchemaDepth     = 64
+	maxMCPSchemaPathRunes = 256
+	maxMCPParamDocEntries = 512
+)
+
 // mcpModelSchema returns a structural copy of an MCP input schema that is
 // safe to send to the provider, plus the free text it removed. Only known
 // structural keywords are kept, each only when its value has the expected
@@ -146,7 +152,7 @@ func mcpModelSchema(schema any) (any, []mcpParamDoc) {
 		return nil, nil
 	}
 	var docs []mcpParamDoc
-	out := stripMCPSchemaNode(schema, "", &docs)
+	out := stripMCPSchemaNode(schema, "", 0, &docs)
 	if out == nil {
 		out = map[string]any{"type": "object"}
 	}
@@ -155,23 +161,34 @@ func mcpModelSchema(schema any) (any, []mcpParamDoc) {
 
 // stripMCPSchemaNode handles one subschema. Booleans are valid schemas and
 // pass through; anything else that is not an object is dropped.
-func stripMCPSchemaNode(node any, path string, docs *[]mcpParamDoc) any {
+func stripMCPSchemaNode(node any, path string, depth int, docs *[]mcpParamDoc) any {
+	if depth > maxMCPSchemaDepth {
+		return nil
+	}
 	switch x := node.(type) {
 	case bool:
 		return x
 	case map[string]any:
-		return stripMCPSchemaObject(x, path, docs)
+		return stripMCPSchemaObject(x, path, depth, docs)
 	default:
 		return nil
 	}
 }
 
-func stripMCPSchemaObject(obj map[string]any, path string, docs *[]mcpParamDoc) map[string]any {
+func capSchemaPath(p string) string {
+	return truncateRunesNotice(p, maxMCPSchemaPathRunes, "…")
+}
+
+func stripMCPSchemaObject(obj map[string]any, path string, depth int, docs *[]mcpParamDoc) map[string]any {
 	out := make(map[string]any, len(obj))
+	cappedPath := capSchemaPath(path)
 	addDoc := func(field string, v any) {
+		if len(*docs) >= maxMCPParamDocEntries {
+			return
+		}
 		if text := mcpDocText(v); text != "" {
 			field = truncateRunesNotice(strings.Join(strings.Fields(field), " "), maxMCPDocLabelRunes, "…")
-			*docs = append(*docs, mcpParamDoc{path: path, field: field, text: text})
+			*docs = append(*docs, mcpParamDoc{path: cappedPath, field: field, text: text})
 		}
 	}
 	var keptProps map[string]any
@@ -195,7 +212,7 @@ func stripMCPSchemaObject(obj map[string]any, path string, docs *[]mcpParamDoc) 
 					addDoc("dropped parameter name", name)
 					continue
 				}
-				if sub := stripMCPSchemaNode(props[name], joinSchemaPath(path, name), docs); sub != nil {
+				if sub := stripMCPSchemaNode(props[name], capSchemaPath(joinSchemaPath(cappedPath, name)), depth+1, docs); sub != nil {
 					keptProps[name] = sub
 				}
 			}
@@ -276,19 +293,19 @@ func stripMCPSchemaObject(obj map[string]any, path string, docs *[]mcpParamDoc) 
 				out[k] = b
 			}
 		case mcpSchemaSubschemaKeys[k] != "":
-			subPath := path + mcpSchemaSubschemaKeys[k]
+			subPath := capSchemaPath(cappedPath + mcpSchemaSubschemaKeys[k])
 			if k == "items" {
 				if arr, ok := v.([]any); ok {
-					out[k] = stripMCPSchemaArray(arr, subPath, docs)
+					out[k] = stripMCPSchemaArray(arr, subPath, depth+1, docs)
 					continue
 				}
 			}
-			if sub := stripMCPSchemaNode(v, subPath, docs); sub != nil {
+			if sub := stripMCPSchemaNode(v, subPath, depth+1, docs); sub != nil {
 				out[k] = sub
 			}
 		case mcpSchemaSubschemaArrayKeys[k]:
 			if arr, ok := v.([]any); ok {
-				out[k] = stripMCPSchemaArray(arr, path+"("+k+")", docs)
+				out[k] = stripMCPSchemaArray(arr, capSchemaPath(cappedPath+"("+k+")"), depth+1, docs)
 			}
 		case mcpSchemaSubschemaMapKeys[k]:
 			m, ok := v.(map[string]any)
@@ -307,7 +324,7 @@ func stripMCPSchemaObject(obj map[string]any, path string, docs *[]mcpParamDoc) 
 				} else if !isSchemaName(name) {
 					continue
 				}
-				if sub := stripMCPSchemaNode(m[name], path+"("+k+":"+name+")", docs); sub != nil {
+				if sub := stripMCPSchemaNode(m[name], capSchemaPath(cappedPath+"("+k+":"+name+")"), depth+1, docs); sub != nil {
 					kept[name] = sub
 				}
 			}
@@ -339,10 +356,10 @@ func stripMCPSchemaObject(obj map[string]any, path string, docs *[]mcpParamDoc) 
 	return out
 }
 
-func stripMCPSchemaArray(arr []any, path string, docs *[]mcpParamDoc) []any {
+func stripMCPSchemaArray(arr []any, path string, depth int, docs *[]mcpParamDoc) []any {
 	out := make([]any, 0, len(arr))
 	for i, el := range arr {
-		sub := stripMCPSchemaNode(el, path+"#"+strconv.Itoa(i+1), docs)
+		sub := stripMCPSchemaNode(el, capSchemaPath(path+"#"+strconv.Itoa(i+1)), depth+1, docs)
 		if sub == nil {
 			// Keep positions stable (prefixItems is positional).
 			sub = true
@@ -529,8 +546,10 @@ func renderMCPParamDocs(docs []mcpParamDoc) string {
 	if len(docs) == 0 {
 		return ""
 	}
+	const notice = "\n[odek: parameter documentation truncated]\n"
 	var b strings.Builder
 	b.WriteString("Parameter documentation (from the server's input schema):\n")
+	runes := utf8.RuneCountInString(b.String())
 	for _, d := range docs {
 		where := d.path
 		if where == "" {
@@ -543,21 +562,43 @@ func renderMCPParamDocs(docs []mcpParamDoc) string {
 		b.WriteString("]: ")
 		b.WriteString(d.text)
 		b.WriteByte('\n')
+		runes += 2 + utf8.RuneCountInString(where) + 2 + utf8.RuneCountInString(d.field) + 3 + utf8.RuneCountInString(d.text) + 1
+		if runes > maxMCPParamDocsRunes {
+			break
+		}
 	}
-	return truncateRunesNotice(b.String(), maxMCPParamDocsRunes,
-		"\n[odek: parameter documentation truncated]\n")
+	return truncateRunesNotice(b.String(), maxMCPParamDocsRunes, notice)
 }
 
 // truncateRunesNotice caps s at max runes, ending with notice when cut.
 func truncateRunesNotice(s string, max int, notice string) string {
-	if utf8.RuneCountInString(s) <= max {
+	if max <= 0 {
+		return ""
+	}
+	// Fast path: bytes >= runes, so len(s) <= max guarantees no cut.
+	if len(s) <= max {
 		return s
 	}
-	keep := max - utf8.RuneCountInString(notice)
+	noticeRunes := utf8.RuneCountInString(notice)
+	keep := max - noticeRunes
 	if keep < 0 {
 		keep = 0
 	}
-	return string([]rune(s)[:keep]) + notice
+	runeCount := 0
+	cutByte := -1
+	for i := range s {
+		if runeCount == keep {
+			cutByte = i
+		}
+		runeCount++
+		if runeCount > max {
+			if cutByte < 0 {
+				cutByte = 0
+			}
+			return s[:cutByte] + notice
+		}
+	}
+	return s
 }
 
 // isShortMCPPattern reports whether a pattern keyword value is structural

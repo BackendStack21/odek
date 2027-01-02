@@ -2,7 +2,7 @@
 // cancel, global keyboard shortcuts. Feature modules self-register their listeners.
 import { S, getSessionToken } from './state.js';
 import { promptEl, skeletonEl } from './dom.js';
-import { escapeHtml, escapeAttr, showToast, toggleShortcuts, hideCancel, closeDialog, formatNum, openDialog } from './utils.js';
+import { escapeHtml, escapeAttr, showToast, toggleShortcuts, hideCancel, closeDialog, isDialogOpen, formatNum, openDialog } from './utils.js';
 import { addSystemMessage, requestTurnStop, endStream, stopNotice, stopRefused } from './render.js';
 import { loadSessions, loadAndRenderSession } from './sessions.js';
 import { connect, wsSend } from './ws.js';
@@ -350,7 +350,9 @@ function openShutdown() {
 
 function closeShutdown() {
   const o = document.getElementById('shutdown-overlay');
-  if (o) closeDialog();
+  if (!o) return;
+  if (isDialogOpen(o)) closeDialog();
+  else o.classList.remove('active');
 }
 
 const shutdownInput = document.getElementById('shutdown-input');

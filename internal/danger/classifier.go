@@ -884,7 +884,7 @@ var (
 		"project_sandbox_approvals.json", "restart.json", "telegram.lock", "telegram.pid",
 		"schedule.pid", "schedule.log", "runtime.log",
 	}
-	odekProtectedDirs = []string{"skills", "sessions", "audit", "plans", "memory", "artifacts", "whisper", "minicpm-v"}
+	odekProtectedDirs = []string{"skills", "sessions", "audit", "plans", "memory", "artifacts", "exports", "whisper", "minicpm-v"}
 	odekRotatedLogs   = []string{"runtime.log", "schedule.log"}
 )
 
@@ -2025,7 +2025,7 @@ var pipedShells = map[string]bool{
 // invocation that supplies code or a file is code execution.
 var embeddedShellInterpreters = map[string]bool{
 	"awk": true, "gawk": true, "mawk": true, "nawk": true,
-	"ed": true, "ex": true,
+	"ed": true, "ex": true, "dc": true,
 	"vi": true, "vim": true, "nvim": true, "view": true,
 	"emacs": true, "emacsclient": true,
 }
@@ -2170,7 +2170,7 @@ var safeCommands = map[string]bool{
 	"gdb": true, "lldb": true,
 	"sqlite3": true, "swift": true,
 	"printenv": true,
-	"uuidgen":  true, "ncal": true, "factor": true, "bc": true, "dc": true,
+	"uuidgen":  true, "ncal": true, "factor": true, "bc": true,
 	"units": true, "iconv": true, "pkg-config": true,
 	"cloc": true, "tokei": true, "scc": true,
 	"protoc": true, "buf": true,
@@ -2196,7 +2196,7 @@ func Classify(cmd string) RiskClass {
 // (`curl … | bash`). The worst stage wins. repos carries the git
 // working-directory context of each stage and must line up with the pipe
 // stages; any other length is treated as unknown for every stage.
-func classifyPipelineIn(tokens []string, repos []*gitRepoCtx) RiskClass {
+func classifyPipelineIn(tokens []string, repos []*gitRepoCtx, depth int) RiskClass {
 	stages := splitPipes(tokens)
 	if len(repos) != len(stages) {
 		repos = make([]*gitRepoCtx, len(stages))
@@ -2206,26 +2206,24 @@ func classifyPipelineIn(tokens []string, repos []*gitRepoCtx) RiskClass {
 		// idx > 0 means this stage receives piped input from the previous one.
 		worst = worstOf(worst, classifyStageIn(stage, idx > 0, repos[idx]))
 		if idx == 0 {
-			worst = worstOf(worst, classifyArgvComposerLiteralInput(stage, repos[idx]))
+			worst = worstOf(worst, classifyArgvComposerLiteralInput(stage, repos[idx], depth))
 		}
 		worst = worstOf(worst, classifyShellHereString(stage))
+		// File-fed xargs/parallel (`xargs -a paths rm -rf`, `parallel -a cmds`,
+		// `xargs rm -rf < file`) reads argv from an external file even when an
+		// upstream pipe stage is present (stdin is ignored under -a/--arg-file).
+		worst = worstOf(worst, classifyXargsFileInput(stage))
 		if idx > 0 {
 			// A pipe-fed argv composer turns upstream stdout into command
 			// arguments, so `echo "/" | xargs rm -rf` executes `rm -rf /`
 			// even though no stage literally contains that command.
-			worst = worstOf(worst, classifyArgvComposerSink(stages[:idx], stage, repos[idx]))
+			worst = worstOf(worst, classifyArgvComposerSink(stages[:idx], stage, repos[idx], depth))
 			// A pipe-fed shell executes its stdin as a script. When that
 			// stdin is a static literal, classify the payload as a command
 			// so `echo rm -rf / | sh` is destructive, not merely
 			// code_execution (prompt).
 			worst = worstOf(worst, classifyPipedShellSink(stages[:idx], stage))
 		}
-	}
-	// File-fed xargs (`xargs -a paths rm -rf`, `xargs rm -rf < file`) is
-	// the no-pipe analogue of `cat file | xargs rm -rf`: the real argv is
-	// not on the command line, so a dangerous inner verb fails closed.
-	if len(stages) == 1 {
-		worst = worstOf(worst, classifyXargsFileInput(stages[0]))
 	}
 	return worst
 }
@@ -2245,7 +2243,7 @@ func classifyPipelineIn(tokens []string, repos []*gitRepoCtx) RiskClass {
 // damage, the pipeline fails closed as Unknown (deny-by-default): the same
 // treatment an unrecognised verb gets, because the command that will actually
 // run is unknowable at classification time.
-func classifyArgvComposerSink(upstream [][]string, stage []string, repo *gitRepoCtx) RiskClass {
+func classifyArgvComposerSink(upstream [][]string, stage []string, repo *gitRepoCtx, depth int) RiskClass {
 	inner, ok := argvComposerInnerCommand(stage)
 	if !ok {
 		return Safe
@@ -2259,9 +2257,13 @@ func classifyArgvComposerSink(upstream [][]string, stage []string, repo *gitRepo
 		return Unknown
 	}
 	if len(comps) > 0 {
+		shellParallel := parallelUsesShell(stage)
 		worst := Safe
 		for _, c := range comps {
 			worst = worstOf(worst, classifyStageIn(c, false, repo))
+			if shellParallel {
+				worst = worstOf(worst, classifyParallelComposed(c, depth))
+			}
 		}
 		return worst
 	}
@@ -2373,17 +2375,38 @@ var dynamicArgvClass = func() map[string]RiskClass {
 // classifyArgvComposerLiteralInput classifies the commands an argv composer
 // runs from input written on its own line: parallel's `:::` argument sources
 // and a here-string on standard input.
-func classifyArgvComposerLiteralInput(stage []string, repo *gitRepoCtx) RiskClass {
+func classifyArgvComposerLiteralInput(stage []string, repo *gitRepoCtx, depth int) RiskClass {
 	text, static := hereStringText(stage)
 	comps, over := argvComposeBounded(stage, text, static)
 	if over {
 		return Unknown
 	}
+	shellParallel := parallelUsesShell(stage)
 	worst := Safe
 	for _, c := range comps {
 		worst = worstOf(worst, classifyStageIn(c, false, repo))
+		if shellParallel {
+			worst = worstOf(worst, classifyParallelComposed(c, depth))
+		}
 	}
 	return worst
+}
+
+// classifyParallelComposed re-analyzes a command line that GNU parallel joins
+// with spaces and executes via $SHELL -c (when -q/--quote is absent), catching
+// shell operators and substitutions inside `:::` or piped arguments.
+func classifyParallelComposed(c []string, depth int) RiskClass {
+	if len(c) == 0 {
+		return Safe
+	}
+	joined := strings.Join(c, " ")
+	if !strings.ContainsAny(joined, ";|&`$<>()\n") {
+		return Safe
+	}
+	if depth >= maxSubstDepth {
+		return Unknown
+	}
+	return analyzeWithState(joined, depth+1, nil).Class()
 }
 
 // xargsInnerDangerous reports whether the command an argv composer runs is,
@@ -2992,10 +3015,11 @@ func classifyStageIn(tokens []string, pipedInto bool, repo *gitRepoCtx) RiskClas
 	// verbs without an output redirect only print their operands — scanning
 	// them as paths made `echo id_rsa` and `echo "see ~/.ssh docs"` prompt.
 	display := len(cmdTokens) > 0 && displayVerbs[commandName(cmdTokens[0])] && !stageHasOutputRedirect(tokens)
+	innerStart := len(tokens) - len(cmdTokens)
 	for i, t := range tokens {
 		if display {
-			if i > 0 && isRedirectToken(tokens[i-1]) {
-				cls = worstOf(cls, classifyResourceToken(t))
+			if i < innerStart || (i > 0 && (isRedirectToken(tokens[i-1]) || tokens[i-1] == "::::")) || strings.HasPrefix(t, "::::") {
+				cls = worstOf(cls, classifyResourceToken(strings.TrimPrefix(t, "::::")))
 			}
 			continue
 		}
@@ -4363,6 +4387,10 @@ var envExecNames = map[string]bool{
 	"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_INDEX_FILE": true,
 	"GIT_OBJECT_DIRECTORY": true, "GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
 	"GIT_COMMON_DIR": true, "GIT_NAMESPACE": true,
+	// Config/command-execution hooks for allowlisted read/network CLIs.
+	"RIPGREP_CONFIG_PATH": true, "MANOPT": true,
+	"RSYNC_RSH": true, "RSYNC_CONNECT_PROG": true,
+	"PSQLRC": true, "BAT_CONFIG_PATH": true, "ACKRC": true,
 }
 
 // envLibraryPathNames are interpreter library search paths. They decide which
@@ -5609,13 +5637,41 @@ func manRunsProgram(args []string) bool {
 			return false
 		case strings.HasPrefix(a, "--"):
 			name, _, _ := strings.Cut(a[2:], "=")
-			if len(name) >= 3 && (strings.HasPrefix("pager", name) || strings.HasPrefix("html", name)) {
+			if len(name) >= 3 && (strings.HasPrefix("pager", name) || strings.HasPrefix("html", name) || strings.HasPrefix("config-file", name)) {
 				return true
 			}
 		case isShortFlagToken(a):
-			if strings.ContainsAny(a[1:], "PH") {
+			if strings.ContainsAny(a[1:], "PHC") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// pagerFlagRunsProgram reports whether a CLI that executes its --pager value
+// as a shell command (`bat`, `delta`, `ack`) was given a --pager option.
+func pagerFlagRunsProgram(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--pager" || strings.HasPrefix(a, "--pager=") {
+			return true
+		}
+	}
+	return false
+}
+
+// aria2cRunsHook reports whether aria2c was given an event-hook option that
+// executes a local program (`--on-download-*`, `--on-bt-download-complete`).
+func aria2cRunsHook(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if strings.HasPrefix(a, "--on-download-") || strings.HasPrefix(a, "--on-bt-download-") {
+			return true
 		}
 	}
 	return false
@@ -5636,10 +5692,19 @@ func classifyKnownCommand(tokens []string, repo *gitRepoCtx) RiskClass {
 		return SystemWrite
 	}
 
-	// man runs the -P/--pager value through `sh -c` (and -H/--html launches a
-	// browser command); the MANPAGER spelling is already escalated as an
-	// environment assignment, so the flag spelling is code execution too.
+	// man runs the -P/--pager value through `sh -c`, -H/--html launches a
+	// browser command, and -C/--config-file loads arbitrary pager/formatter defs.
 	if first == "man" && manRunsProgram(tokens[1:]) {
+		return CodeExecution
+	}
+
+	// bat, delta, and ack execute their --pager value as a command.
+	if (first == "bat" || first == "delta" || first == "ack") && pagerFlagRunsProgram(tokens[1:]) {
+		return CodeExecution
+	}
+
+	// aria2c executes hook scripts on download lifecycle events.
+	if first == "aria2c" && aria2cRunsHook(tokens[1:]) {
 		return CodeExecution
 	}
 
@@ -7969,7 +8034,7 @@ func dbClientRunsShell(name string, tokens []string) bool {
 		return false
 	}
 	for _, tok := range tokens[1:] {
-		if dbClientShellText(tok) || strings.HasPrefix(tok, "--pager") {
+		if dbClientShellText(tok) || strings.HasPrefix(tok, "--pager") || (name == "psql" && psqlBacktickExec(tok)) {
 			return true
 		}
 	}
@@ -7982,8 +8047,23 @@ func dbClientStdinRunsShell(name string, upstream [][]string) bool {
 	if !isDBClient(name) {
 		return false
 	}
-	text, ok := staticPipeText(upstream)
-	return ok && dbClientShellText(text)
+	if text, ok := staticPipeText(upstream); ok && (dbClientShellText(text) || (name == "psql" && psqlBacktickExec(text))) {
+		return true
+	}
+	if name == "psql" && len(upstream) == 1 && len(upstream[0]) > 1 {
+		stage := upstream[0]
+		if unwrapped, _ := unwrapWrappers(stage); len(unwrapped) > 0 {
+			stage = unwrapped
+		}
+		if verb := commandName(stage[0]); verb == "echo" || verb == "printf" {
+			for _, arg := range stage[1:] {
+				if psqlBacktickExec(arg) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func classifyDirenv(tokens []string) RiskClass {

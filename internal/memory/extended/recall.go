@@ -410,6 +410,7 @@ func (r *Recall) scoredCandidates(ctx context.Context, search, rerankQuery strin
 		storedByID[a.ID] = a
 	}
 
+	now := time.Now().UTC()
 	scored := make([]scoredAtomMeta, 0, len(candidates))
 	for _, c := range candidates {
 		if c.Score < minScore {
@@ -420,6 +421,9 @@ func (r *Recall) scoredCandidates(ctx context.Context, search, rerankQuery strin
 			continue
 		}
 		if IsTaintedSourceClass(atom.SourceClass) {
+			continue
+		}
+		if AtomExpired(atom, r.cfg.EphemeralTTLDays, now) {
 			continue
 		}
 		atom.Vector = nil // not needed here

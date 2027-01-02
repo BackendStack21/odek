@@ -39,7 +39,7 @@ export const S = {
   ws: null,
   sessionId: null,
   viewVersion: 0, // invalidates inspector requests across session changes
-  sessionTokens: {}, // session id -> auth token
+  sessionTokens: Object.create(null), // session id -> auth token
   busy: false,
   health: null,      // last server info snapshot (health.js)
   history: loadHistory(),

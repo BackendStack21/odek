@@ -313,11 +313,14 @@ function renderApprovalCard(event) {
   // 1.5s have elapsed.
   if (event.friction && frictionInput) {
     approveBtn.disabled = true;
-    setTimeout(() => {
-      frictionInput.addEventListener('input', () => {
-        approveBtn.disabled = frictionInput.value.trim().toLowerCase() !== 'approve';
-      });
-    }, 1500);
+    const syncApprove = () => {
+      const shownAt = Number(card.dataset.shownAt) || 0;
+      const cooledDown = Date.now() - shownAt >= 1500;
+      approveBtn.disabled = !cooledDown || !!event._pending || frictionInput.value.trim().toLowerCase() !== 'approve';
+    };
+    frictionInput.addEventListener('input', syncApprove);
+    const timer = setTimeout(syncApprove, 1500);
+    if (timer && typeof timer.unref === 'function') timer.unref();
     frictionInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !approveBtn.disabled) sendApproval('approve');
       e.stopPropagation();
@@ -347,8 +350,9 @@ export function sendApproval(action) {
   if (!S.activeApprovalId) return;
   const event = S.approvalQueue[0];
   if(event?._pending)return;
-  // Honor the friction gate for keyboard-triggered approvals too.
-  if (event && event.friction && action === 'approve') {
+  if (event && action === 'trust' && event.allow_trust === false) return;
+  // Honor the friction gate for all non-deny actions (button, Enter, keyboard shortcuts).
+  if (event && event.friction && action !== 'deny') {
     const input = S.activeApprovalCard && S.activeApprovalCard.querySelector('.ac-friction-input');
     if (input && input.value.trim().toLowerCase() !== 'approve') return;
     // F-B4: the global 'a' shortcut used to bypass the 1.5s cool-down the

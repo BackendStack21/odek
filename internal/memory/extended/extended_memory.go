@@ -329,7 +329,7 @@ func (em *ExtendedMemory) addAtoms(ctx context.Context, atoms []MemoryAtom, skip
 				}
 				// Quarantine counts toward max_size_mb, so the cap must be
 				// enforced on this path too, or a rejection storm can wedge
-				// the store (the evictor only evicts trusted atoms).
+				// the store.
 				if cerr := em.enforceCap(ctx, projectedAtomSize(atom)); cerr != nil {
 					log.Printf("extended memory: cap enforcement failed: %v", cerr)
 					if firstErr == nil {
@@ -834,7 +834,7 @@ func (em *ExtendedMemory) OpenLoops(ctx context.Context, limit int) ([]MemoryAto
 
 // SearchAtoms performs an explicit semantic search and returns ranked atoms.
 func (em *ExtendedMemory) SearchAtoms(ctx context.Context, query string) ([]MemoryAtom, error) {
-	if em == nil {
+	if em == nil || !em.Enabled() {
 		return nil, nil
 	}
 	atoms, err := em.recall.queryAtoms(ctx, query)
@@ -842,10 +842,16 @@ func (em *ExtendedMemory) SearchAtoms(ctx context.Context, query string) ([]Memo
 		log.Printf("extended memory: search_atoms failed: %v", err)
 		return nil, err
 	}
-	for i := range atoms {
-		atoms[i].Context.RelatedAtomIDs = em.assoc.Related(atoms[i].ID)
+	out := make([]MemoryAtom, 0, len(atoms))
+	for _, atom := range atoms {
+		if err := em.scanContent(ctx, atom.Text); err != nil {
+			log.Printf("extended memory: search_atoms skipped guard-rejected atom %s: %v", atom.ID, err)
+			continue
+		}
+		atom.Context.RelatedAtomIDs = em.assoc.Related(atom.ID)
+		out = append(out, atom)
 	}
-	return atoms, nil
+	return out, nil
 }
 
 // ForgetAtom removes an atom by ID from both the live store and quarantine.
@@ -1001,19 +1007,22 @@ func (em *ExtendedMemory) OnUserMessage(ctx AtomContext, msg string) {
 	}
 }
 
+func (em *ExtendedMemory) maxCapBytes() int64 {
+	if em.testCapBytes > 0 {
+		return em.testCapBytes
+	}
+	return int64(em.cfg.MaxSizeMB) * 1024 * 1024
+}
+
 // enforceCap evicts atoms if adding newBytes would exceed max_size_mb.
 func (em *ExtendedMemory) enforceCap(ctx context.Context, newBytes int64) error {
-	var maxBytes int64
-	if em.testCapBytes > 0 {
-		maxBytes = em.testCapBytes
-	} else {
-		maxBytes = int64(em.cfg.MaxSizeMB) * 1024 * 1024
-	}
+	maxBytes := em.maxCapBytes()
 	if maxBytes <= 0 {
 		return nil
 	}
 
-	// Evict expired quarantine entries first.
+	// Evict expired quarantine entries first so stale rejected atoms never
+	// force eviction of live user memory.
 	if removed, err := em.quarantine.EvictExpired(em.cfg.QuarantineTTLDays); err != nil {
 		log.Printf("extended memory: quarantine eviction failed: %v", err)
 	} else if removed > 0 {
@@ -1056,7 +1065,33 @@ func (em *ExtendedMemory) enforceCap(ctx context.Context, newBytes int64) error 
 
 	need := total - maxBytes + 4096 // headroom
 	before := len(atoms)
-	ids, _, ok := em.evictor.SelectForEviction(sized, need)
+	ids, freed, ok := em.evictor.SelectForEviction(sized, need)
+	if !ok && quarantineSize > 0 {
+		// Live eviction alone could not free enough space (for example, all
+		// live atoms are pinned). Evict the oldest quarantined entries so a
+		// burst of scan-rejected writes cannot wedge the store until TTL.
+		shortfall := need - freed
+		target := quarantineSize - shortfall
+		if target < 0 {
+			target = 0
+		}
+		if removed, qerr := em.quarantine.EvictOldestToFit(target); qerr != nil {
+			log.Printf("extended memory: quarantine fallback eviction failed: %v", qerr)
+		} else if removed > 0 {
+			newQSize, serr := em.quarantine.Size()
+			if serr != nil {
+				newQSize = target
+			}
+			freedQ := quarantineSize - newQSize
+			if freedQ < 0 {
+				freedQ = 0
+			}
+			log.Printf("extended memory: evicted %d oldest quarantined atom(s) to free cap headroom", removed)
+			if freed+freedQ >= need || total-freed-freedQ <= maxBytes {
+				ok = true
+			}
+		}
+	}
 	if !ok {
 		return fmt.Errorf("extended memory: cannot free %s; all atoms are pinned or no evictable atoms exist", sizeLabel(need))
 	}

@@ -674,7 +674,7 @@ func (s *PlanStore) checkReplace(args planArgs) (string, error) {
 			}
 		}
 		wStep.Checks[ci] = fresh[0]
-	case args.EvidenceNote != "":
+	case normalizePlanText(args.EvidenceNote) != "":
 		wStep.Checks[ci] = PlanCheck{
 			ID:          old.ID,
 			Description: evidenceCheckDescription(old.Description, normalizePlanText(args.EvidenceNote)),
